@@ -1015,7 +1015,7 @@ def test_main_open_shows_background_progress_and_locks_both_views(main_window, m
     errors = []
     def read(path, *, stage):
         stage("Reading mesh data…")
-        assert release.wait(5)
+        assert release.wait(30)
         return example_document("cube", 8)
     monkeypatch.setattr(paint_gui, "load_paint_document", read)
     monkeypatch.setattr(file_dialogs, "get_open_file_name", lambda *args: ("model.3mf", ""))
@@ -1026,8 +1026,12 @@ def test_main_open_shows_background_progress_and_locks_both_views(main_window, m
         assert not main_window.workspace_tabs.isEnabled()
         assert not main_window._main_toolbar.isEnabled()
         assert editor.progress.isVisible() and editor.progress.window() is main_window
-        QtTest.QTest.qWait(50)
-        assert "Reading mesh data" in main_window.status_bar.currentMessage()
+        # The worker and its queued Qt signal can start later on a hosted desktop.
+        elapsed = QtCore.QElapsedTimer()
+        elapsed.start()
+        while "Reading mesh data" not in main_window.status_bar.currentMessage():
+            assert elapsed.elapsed() < 10000, main_window.status_bar.currentMessage()
+            QtTest.QTest.qWait(10)
     finally:
         release.set()
         for _ in range(500):
