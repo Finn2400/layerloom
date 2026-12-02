@@ -564,7 +564,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stl-out", type=str,
                         help="Optional output folder for per-color STL export (default: ./stl_out/)")
     parser.add_argument(
-        "--no-export-stls",
+        "--no-export-stls", "--no-stls",
         action="store_true",
         help="Only write the woven 3MF; do not also export per-color STLs",
     )

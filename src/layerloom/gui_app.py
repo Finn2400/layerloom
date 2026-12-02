@@ -16,7 +16,12 @@ Your saved models are unaffected. See the installation guide for details.
 
 
 def _validate_gui_environment() -> None:
-    """Reject Qt platforms that cannot host VTK's native macOS window."""
+    """Reject macOS test platforms that cannot host VTK's Cocoa window.
+
+    Check before importing the viewer: native window attachment can segfault,
+    so a Python exception handler around renderer construction is too late.
+    Qt-only tests can still use these platforms without launching the viewer.
+    """
     if sys.platform != "darwin":
         return
     platform = os.environ.get("QT_QPA_PLATFORM", "")
@@ -49,8 +54,12 @@ def main() -> int:
     """Launch the current LayerLoom GUI."""
     from .app_logging import initialize_logs, install_qt_message_logging, report_startup_failure
     try:
-        initialize_logs()
         _validate_gui_environment()
+    except RuntimeError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    try:
+        initialize_logs()
         install_qt_message_logging()
         return int(_load_current_gui_module().main())
     except Exception as exc:

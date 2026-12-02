@@ -120,6 +120,7 @@ layerloom = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = ["gui: requires the optional GUI dependencies"]
 
 [tool.uv]
 # Require wheels for the managed runtime on every supported desktop target.

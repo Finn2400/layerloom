@@ -336,7 +336,6 @@ GROUPED_COLOR_ASSIGNMENTS = {
 }
 
 SYNTHETIC_PART_PREFIX_RE = re.compile(r"^(part|object)_\d+$", re.IGNORECASE)
-INSTANCE_SUFFIX_RE = re.compile(r"__inst_(\d+)$", re.IGNORECASE)
 TOKEN_PREFIX_RE = re.compile(rf"^([{TOKEN_ALPHABET}]+)(?:__|$)", re.IGNORECASE)
 
 
@@ -357,10 +356,9 @@ def _clean_model_display_name(path_or_name: Optional[str]) -> str:
 
 
 def _clean_part_display_name(name: Optional[str]) -> str:
-    cleaned = _strip_id_and_pat(str(name or ""))
-    cleaned = re.sub(r"^(preview_id_|tmp_weave_)+", "", cleaned)
-    cleaned = cleaned.strip("_")
-    return cleaned or str(name or "")
+    # ID and recipe tags are LayerLoom bookkeeping. Other punctuation and
+    # filename-like prefixes can be intentional source names, so retain them.
+    return _strip_id_and_pat(str(name or ""))
 
 
 def _sanitize_part_label(name: Optional[str]) -> str:
@@ -372,19 +370,14 @@ def _sanitize_part_label(name: Optional[str]) -> str:
 
 def _looks_synthetic_part_display_name(name: Optional[str]) -> bool:
     cleaned = _clean_part_display_name(name)
-    if not cleaned:
+    if not cleaned.strip():
         return True
-    if SYNTHETIC_PART_PREFIX_RE.fullmatch(cleaned):
-        return True
-    if "__inst_" in cleaned:
-        return True
-    return False
+    return bool(SYNTHETIC_PART_PREFIX_RE.fullmatch(cleaned))
 
 
 def _preferred_part_display_name(
     raw_name: Optional[str],
     import_name: Optional[str] = None,
-    import_counts: Optional[Dict[str, int]] = None,
 ) -> str:
     cleaned = _clean_part_display_name(raw_name)
     pretty = _clean_part_display_name(import_name)
@@ -394,20 +387,15 @@ def _preferred_part_display_name(
         return pretty
     if _looks_synthetic_part_display_name(cleaned):
         return pretty
-    if cleaned.startswith(pretty + "__"):
+    # The normalizer appends this complete suffix to repeated source labels.
+    # Require both its shape and the matching imported label; literal
+    # "__inst_" text or an arbitrary "label__description" is not evidence.
+    normalized_instance = re.fullmatch(
+        re.escape(pretty) + r"__[^/\\]+_\d+__inst_\d{3,}", cleaned
+    )
+    if normalized_instance:
         return pretty
     return cleaned
-
-
-def _extract_instance_suffix(name: Optional[str]) -> Optional[int]:
-    cleaned = _clean_part_display_name(name)
-    m = INSTANCE_SUFFIX_RE.search(cleaned)
-    if not m:
-        return None
-    try:
-        return int(m.group(1))
-    except Exception:
-        return None
 
 
 def _extract_pattern_token_from_name(name: Optional[str]) -> Optional[str]:
@@ -421,32 +409,30 @@ def _extract_pattern_token_from_name(name: Optional[str]) -> Optional[str]:
     return None
 
 
+def _build_part_number_map(model_objects: List[Tuple[str, str]]) -> Dict[str, str]:
+    """Number canonical mesh parts without changing their source identities."""
+    numbers: Dict[str, str] = {}
+    for oid, _raw in model_objects:
+        if oid not in numbers:
+            numbers[oid] = str(len(numbers) + 1)
+    return numbers
+
+
 def _build_preferred_display_name_map(
     model_objects: List[Tuple[str, str]],
     oid_to_name: Dict[str, str],
     import_name_by_oid: Dict[str, str],
 ) -> Dict[str, str]:
-    counts = Counter(
-        _clean_part_display_name(label)
-        for label in import_name_by_oid.values()
-        if _clean_part_display_name(label)
-    )
-    seen: Counter[str] = Counter()
+    numbers = _build_part_number_map(model_objects)
+    model_names = dict(model_objects)
     out: Dict[str, str] = {}
-    all_oids = [oid for oid, _raw in model_objects]
-    for oid in oid_to_name:
-        if oid not in all_oids:
-            all_oids.append(oid)
+    all_oids = dict.fromkeys([*model_names, *oid_to_name])
     for oid in all_oids:
-        raw = oid_to_name.get(oid, "")
+        raw = oid_to_name.get(oid, model_names.get(oid, ""))
         pretty = import_name_by_oid.get(oid)
-        display = _preferred_part_display_name(raw, pretty, counts)
-        clean_pretty = _clean_part_display_name(pretty)
-        if clean_pretty and display == clean_pretty and counts.get(clean_pretty, 0) > 1:
-            seen[clean_pretty] += 1
-            inst = _extract_instance_suffix(raw)
-            suffix = inst if inst is not None else seen[clean_pretty]
-            display = f"{clean_pretty} ({suffix})"
+        display = _preferred_part_display_name(raw, pretty)
+        if oid in numbers and _looks_synthetic_part_display_name(display):
+            display = f"Part {numbers[oid]}"
         out[oid] = display
     return out
 
@@ -595,22 +581,22 @@ def _metadata_key(name: Optional[str]) -> str:
     s = str(name or "").strip()
     return s.split(":")[-1] if s else ""
 
+def _object_metadata_values(obj: ET.Element) -> Dict[str, str]:
+    # Older saves appended direct metadata while leaving import metadata in
+    # metadatagroup unchanged. The direct values contain the saved assignment.
+    entries = obj.findall("m:metadatagroup/m:metadata", NS) + obj.findall("m:metadata", NS)
+    return {_metadata_key(md.get("name")): (md.text or "").strip()
+            for md in entries if (md.text or "").strip()}
+
 def _oid_to_source_hex_map(root: ET.Element) -> Dict[str, str]:
     out: Dict[str, str] = {}
     for obj in _all_model_objects(root):
         oid = obj.get("id")
         if not oid:
             continue
-        mg = obj.find("m:metadatagroup", NS)
-        if mg is None:
-            continue
-        for md in mg.findall("m:metadata", NS):
-            if _metadata_key(md.get("name")) != "source_hex":
-                continue
-            hx = _normalize_hex(md.text)
-            if hx:
-                out[oid] = hx
-            break
+        hx = _normalize_hex(_object_metadata_values(obj).get("source_hex"))
+        if hx:
+            out[oid] = hx
     return out
 
 def _oid_to_stack_token_map(root: ET.Element) -> Dict[str, str]:
@@ -619,16 +605,9 @@ def _oid_to_stack_token_map(root: ET.Element) -> Dict[str, str]:
         oid = obj.get("id")
         if not oid:
             continue
-        mg = obj.find("m:metadatagroup", NS)
-        if mg is None:
-            continue
-        for md in mg.findall("m:metadata", NS):
-            if _metadata_key(md.get("name")) != "stack_token":
-                continue
-            tok = str(md.text or "").strip().lower()
-            if tok:
-                out[oid] = tok
-            break
+        tok = _object_metadata_values(obj).get("stack_token", "").lower()
+        if tok:
+            out[oid] = tok
     return out
 
 
@@ -638,16 +617,9 @@ def _oid_to_import_build_label_map(root: ET.Element) -> Dict[str, str]:
         oid = obj.get("id")
         if not oid:
             continue
-        mg = obj.find("m:metadatagroup", NS)
-        if mg is None:
-            continue
-        for md in mg.findall("m:metadata", NS):
-            if _metadata_key(md.get("name")) != "import_source_build_label":
-                continue
-            label = _sanitize_part_label(md.text or "")
-            if label:
-                out[oid] = label
-            break
+        label = _sanitize_part_label(_object_metadata_values(obj).get("import_source_build_label"))
+        if label:
+            out[oid] = label
     return out
 
 def _read_model_summary_streaming(path: str) -> Dict[str, object]:
@@ -766,12 +738,12 @@ def _sync_build_partnumbers(root: ET.Element) -> None:
             if nm:
                 item.set("partnumber", nm)
 
-def _stamp_ids_only(input_3mf: str, *, output_path: Optional[str] = None) -> str:
+def _stamp_ids_only(input_3mf: str, *, directory: Optional[str] = None, output_path: Optional[str] = None) -> str:
     """
     Create a temp-stamped .3mf where each object's name includes __ID_<oid>__,
     preserving any existing __PAT_*__ and trailing __E###.
     """
-    tmp_out = output_path or os.path.join(tempfile.gettempdir(), f"preview_id_{os.path.basename(input_3mf)}")
+    tmp_out = output_path or os.path.join(directory or tempfile.gettempdir(), f"preview_id_{os.path.basename(input_3mf)}")
     info = _3mf_size_info(input_3mf)
     model_bytes = info.get("model_bytes") or 0
     if model_bytes >= GUI_ID_STAMP_MODEL_XML_MB * 1024.0 * 1024.0:
@@ -919,6 +891,8 @@ def _run_weave(input_3mf: str, step: float = 0.2, output_path: Optional[str] = N
 # PyVista viewer (NOW USES PLY CACHE)
 # ─────────────────────────────────────────────────────────────────────
 class PVWindow:
+    _show_part_name_labels = True
+
     def __init__(self):
         if not (_TRIMESH_OK and _PYVISTA_OK):
             raise RuntimeError("Requires trimesh + pyvista + pyvistaqt")
@@ -1128,7 +1102,7 @@ class PVWindow:
             for n in sorted(list(in_pv_not_in_xml)): _log("DEBUG", f"      - {n}")
 
         # --- Label each part in the 3D view ---
-        if name_labels:
+        if name_labels and self._show_part_name_labels:
             points = [c for c, _ in name_labels]
             texts = [t for _, t in name_labels]
             self.point_label_actor = p.add_point_labels(
@@ -3577,6 +3551,10 @@ class OverlayHostWidget(QtWidgets.QWidget):
 
 
 class EmbeddedPVViewer(PVWindow):
+    # Embedded viewers identify parts separately. Avoid creating legacy label
+    # and point actors only to remove their text immediately afterward.
+    _show_part_name_labels = False
+
     class _MouseEventFilter(QtCore.QObject):
         def __init__(self, owner, parent=None):
             super().__init__(parent)
@@ -3979,16 +3957,6 @@ class EmbeddedPVViewer(PVWindow):
 
     def build_scene(self, file_path: str, names_in_order: List[str], on_pick=None, *, manifest=None, mesh_cache=None):
         super().build_scene(file_path, names_in_order, on_pick=on_pick, manifest=manifest, mesh_cache=mesh_cache)
-        if self.point_label_actor is not None:
-            try:
-                self.plotter.remove_actor(self.point_label_actor, reset_camera=False)
-            except Exception:
-                pass
-            self.point_label_actor = None
-            try:
-                self.plotter.render()
-            except Exception:
-                pass
         self._rebuild_layer_preview()
         self._set_default_loaded_camera()
 
@@ -4033,12 +4001,14 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         self.setAttribute(QtCore.Qt.WA_DeleteOnClose, True)
         self._flash_timers: Dict[str, QtCore.QTimer] = {}
 
-        self.temp_ply_dir = os.path.join(tempfile.gettempdir(), "layerloom_ply_cache")
-        self._clear_ply_cache()
+        self._init_temp_workspace()
 
         self.base_file = None
         self.current_file = None
         self.source_file_path = None
+        # User-selected source or last successful save, distinct from scratch
+        # paths used for normalization and transformed previews.
+        self.document_path = None
         self.transformed_preview_file = None
         self.model_objects: List[Tuple[str, str]] = []
         self.assignments: Dict[str, Dict[str, str]] = {}
@@ -4064,11 +4034,27 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         self.current_palette: List[Dict[str, str]] = []
 
         self.viewer = EmbeddedPVViewer()
+        self.viewer.temp_ply_dir = self.temp_ply_dir
         self._build_ui()
         self._load_palette(self.current_palette_name)
         self._refresh_transform_readout()
         self._refresh_status_summary()
         _log("INFO", "[startup] v58 main window ready")
+
+    def _init_temp_workspace(self):
+        # Every window owns its previews, including when two windows open the
+        # same source. Never clear another window's shared system-temp files.
+        self._temp_workspace = tempfile.TemporaryDirectory(prefix="layerloom_gui_")
+        self._temp_dir = self._temp_workspace.name
+        self.temp_ply_dir = os.path.join(self._temp_dir, "ply_cache")
+        self._clear_ply_cache()
+
+    def _cleanup_temp_workspace(self):
+        self._temp_workspace.cleanup()
+        self._ply_cache_signature = None
+
+    def _stamp_ids_only(self, input_3mf: str) -> str:
+        return _stamp_ids_only(input_3mf, directory=self._temp_dir)
 
     # ---------- UI ----------
     def _build_ui(self):
@@ -4171,7 +4157,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
 
         filter_row = QtWidgets.QHBoxLayout()
         filter_row.setSpacing(8)
-        self.limit_two_checkbox = QtWidgets.QCheckBox("Two-color only")
+        self.limit_two_checkbox = QtWidgets.QCheckBox("Up to two colors")
         self.limit_two_checkbox.toggled.connect(self._on_two_color_toggle)
         self.add_black_checkbox = QtWidgets.QCheckBox("Add K")
         self.add_black_checkbox.toggled.connect(self._on_bw_toggle)
@@ -4234,12 +4220,13 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         file_menu.addAction("Open 3MF…", self._on_open)
         file_menu.addAction("Open GLB…", self._on_open_glb)
         file_menu.addSeparator()
-        file_menu.addAction("Save Labeled 3MF…", self._on_save)
+        save_action = file_menu.addAction("Save Labeled 3MF…", self._on_save)
+        save_action.setToolTip("Save the full model with its current position, rotation, scale, and assigned colors.")
         file_menu.addSeparator()
         file_menu.addAction("Exit", self.close)
 
         tools_menu = menu.addMenu("Tools")
-        tools_menu.addAction("Preview 3D", self._on_preview)
+        tools_menu.addAction("Refresh 3D", self._on_preview)
         tools_menu.addAction("Weave", self._on_weave)
 
         debug_menu = menu.addMenu("Debug")
@@ -4256,8 +4243,10 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         open_glb_action = QtWidgets.QAction("Open GLB", self)
         open_glb_action.triggered.connect(self._on_open_glb)
         save_action = QtWidgets.QAction("Save Labeled 3MF", self)
+        save_action.setToolTip("Save the full model with its current position, rotation, scale, and assigned colors.")
         save_action.triggered.connect(self._on_save)
-        preview_action = QtWidgets.QAction("Preview 3D", self)
+        preview_action = QtWidgets.QAction("Refresh 3D", self)
+        preview_action.setToolTip("Refresh the model and its assigned colors. Use Weave to create printable color layers.")
         preview_action.triggered.connect(self._on_preview)
         weave_action = QtWidgets.QAction("Weave", self)
         weave_action.triggered.connect(self._on_weave)
@@ -4280,6 +4269,8 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         self.layer_height_spin.setRange(0.01, 10.0)
         self.layer_height_spin.setSingleStep(0.01)
         self.layer_height_spin.setValue(0.16)
+        self.layer_height_spin.setAccessibleName("Layer height in millimeters")
+        self.layer_height_spin.setToolTip("Thickness of each printable layer generated by Weave.")
         self.layer_height_spin.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons)
         self.layer_height_spin.setFixedWidth(72)
 
@@ -4303,7 +4294,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         toolbar.addWidget(self._toolbar_label("GLB colors"))
         toolbar.addWidget(self.glb_colors_spin)
         toolbar.addSeparator()
-        toolbar.addWidget(self._toolbar_label("Layer height"))
+        toolbar.addWidget(self._toolbar_label("Layer height (mm)"))
         toolbar.addWidget(self.layer_height_spin)
         toolbar.addSeparator()
         toolbar.addWidget(self._toolbar_label("First layer"))
@@ -4356,6 +4347,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
 
         transform_row = QtWidgets.QHBoxLayout()
         transform_row.setSpacing(6)
+        transform_row.addWidget(QtWidgets.QLabel("Rotation"))
         for label_text, spin in (
             ("X", self.rot_x_spin),
             ("Y", self.rot_y_spin),
@@ -4365,7 +4357,16 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             lbl = QtWidgets.QLabel(label_text)
             lbl.setObjectName("muted")
             transform_row.addWidget(lbl)
-            spin.setFixedWidth(72 if label_text != "Scale" else 84)
+            spin.setKeyboardTracking(False)
+            if label_text != "Scale":
+                spin.setSuffix("°")
+                spin.setAccessibleName(f"Rotation {label_text} in degrees")
+                spin.setToolTip(f"Rotate the whole model about {label_text}, in degrees.")
+            else:
+                spin.setSuffix("×")
+                spin.setAccessibleName("Model scale factor")
+                spin.setToolTip("Scale the whole model. 1× is its original size.")
+            spin.setFixedWidth(82 if label_text != "Scale" else 90)
             transform_row.addWidget(spin)
         transform_row.addStretch(1)
         top_outer.addLayout(transform_row)
@@ -4406,7 +4407,10 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         self.camera_overlay.adjustSize()
         max_w = max(340, host_rect.width() - (margin * 3) - self.camera_overlay.width())
         self.viewer_top_overlay.setMaximumWidth(max_w)
-        self.viewer_top_overlay.resize(min(max_w, self.viewer_top_overlay.sizeHint().width()), self.viewer_top_overlay.sizeHint().height())
+        width = min(max_w, self.viewer_top_overlay.sizeHint().width())
+        layout = self.viewer_top_overlay.layout()
+        height = layout.totalHeightForWidth(width) if layout.hasHeightForWidth() else self.viewer_top_overlay.sizeHint().height()
+        self.viewer_top_overlay.resize(width, max(height, self.viewer_top_overlay.minimumSizeHint().height()))
         self.viewer_top_overlay.move(margin, margin)
         self.camera_overlay.move(
             max(margin, host_rect.width() - self.camera_overlay.width() - margin),
@@ -4730,7 +4734,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
 
         plan = plan or self._last_transform_plan
         if plan is None:
-            text = f"Plate {PLATE_WIDTH_MM:.0f} × {PLATE_DEPTH_MM:.0f} mm | transform ready to apply"
+            text = f"Plate {PLATE_WIDTH_MM:.0f} × {PLATE_DEPTH_MM:.0f} mm | placement ready for Save and Weave"
             if self.large_model_mode:
                 text += f" | safety mode ({self.large_model_reason})"
             self.transform_info_label.setText(text)
@@ -4748,7 +4752,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         elif self.viewer_tool_mode == "gizmo":
             text += " | drag the colored rotation rings in the viewer"
         if self.transform_dirty:
-            text += " | preview pending apply"
+            text += " | placement changed; included in Save and Weave"
         if self.large_model_mode:
             text += f" | safety mode ({self.large_model_reason})"
         self.transform_info_label.setText(text)
@@ -4784,7 +4788,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         base = os.path.splitext(os.path.basename(self.base_file or self.current_file or "model"))[0]
         base = re.sub(r"[^A-Za-z0-9._-]+", "_", base) or "model"
         token = hashlib.md5((self.base_file or self.current_file or base).encode("utf-8")).hexdigest()[:10]
-        return os.path.join(tempfile.gettempdir(), f"layerloom_{suffix}_{base}_{token}.3mf")
+        return os.path.join(self._temp_dir, f"layerloom_{suffix}_{base}_{token}.3mf")
 
     def _build_name_updates(self) -> Dict[str, str]:
         out = {}
@@ -5023,9 +5027,10 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         if not path:
             return
         self._pending_source_hex_by_name = {}
-        stamped = _stamp_ids_only(path)
+        stamped = self._stamp_ids_only(path)
         self._load_canonical_model(stamped)
         self.source_file_path = path
+        self.document_path = path
         _log("INFO", f"Opened: {path}")
         if stamped != path:
             _log("INFO", f"Previewing ID-stamped temp copy: {stamped}")
@@ -5050,7 +5055,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         if target_colors < 2:
             raise RuntimeError("GLB colors must be at least 2.")
         color_levels = _target_colors_to_levels(target_colors)
-        tmp_dir = os.path.join(tempfile.gettempdir(), "layerloom_glb_import")
+        tmp_dir = os.path.join(self._temp_dir, "glb_import")
         os.makedirs(tmp_dir, exist_ok=True)
         base = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.splitext(os.path.basename(glb_path))[0]) or "import"
         split_3mf = os.path.join(tmp_dir, f"{base}_split.3mf")
@@ -5099,9 +5104,10 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             self._error("Open GLB", f"Failed to import GLB:\n{e}")
             return
         self._pending_source_hex_by_name = manifest_map
-        stamped = _stamp_ids_only(import_3mf)
+        stamped = self._stamp_ids_only(import_3mf)
         self._load_canonical_model(stamped)
         self.source_file_path = path
+        self.document_path = path
         _log("INFO", f"Opened GLB: {path}")
         _log("INFO", f"GLB import produced 3MF: {import_3mf} (target_colors={self.glb_colors_spin.value()}, color_levels={color_levels})")
         if repair_warning:
@@ -5314,7 +5320,10 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             return
         if not self._ensure_transform_preview_current(quiet=False):
             return
-        out, _ = file_dialogs.get_save_file_name(self, "Save Labeled 3MF", "", "3MF files (*.3mf)")
+        source_name = os.path.basename(getattr(self, "document_path", None) or self.base_file)
+        stem = os.path.splitext(source_name)[0]
+        suggested_name = f"{stem}_labeled.3mf" if not stem.endswith("_labeled") else f"{stem}.3mf"
+        out, _ = file_dialogs.get_save_file_name(self, "Save Labeled 3MF", suggested_name, "3MF files (*.3mf)")
         if not out:
             return
         try:
@@ -5324,6 +5333,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
                 write_transformed_3mf(staged, out, np.eye(4), geometry_only=True)
             self._last_transform_plan = plan
             self.transform_dirty = False
+            self.document_path = out
             self._refresh_transform_readout(plan)
             _log("INFO", f"Saved labeled 3MF: {out}")
             self.status_bar.showMessage(f"Saved labeled 3MF: {os.path.basename(out)}", 5000)
@@ -5339,37 +5349,41 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         first_layer_color: str = "auto",
     ) -> Optional[str]:
         try:
-            cmd = worker_command("weave", [
-                "-i",
-                input_3mf,
-                "-o",
-                output_path,
-                "--no-export-stls",
-            ])
-            if step is not None:
-                cmd += ["--step", str(step)]
-            cmd += ["--first-layer-color", first_layer_color]
-            _log("INFO", "[weave] running:", " ".join(cmd))
-            t0 = time.perf_counter()
-            proc = subprocess.run(cmd, capture_output=True, text=True, **worker_process_options())
-            log_worker_result("weave", proc)
-            _perf_log("subprocess weave", t0, extra=f"returncode={proc.returncode}")
-            if proc.stdout:
-                _log("DEBUG", "[weave stdout]\n" + proc.stdout)
-            if proc.stderr:
-                _log("DEBUG", "[weave stderr]\n" + proc.stderr)
-            if proc.returncode != 0:
-                self._error("Weave Error", proc.stderr or proc.stdout or "Weave failed.")
-                return None
-            if os.path.exists(output_path):
-                return output_path
-            for line in reversed((proc.stdout or "").splitlines()):
-                if "→" in line and line.strip().endswith(".3mf"):
-                    alt = line.split("→")[-1].strip()
-                    if os.path.exists(alt):
-                        return alt
-            self._info("Weave", "Weave completed, but output not found.")
-            return None
+            try:
+                from layerloom.gui_process import GuiProcessCancelled, run_gui_process
+            except ImportError:
+                from gui_process import GuiProcessCancelled, run_gui_process
+            # Stage beside the destination so publication is one atomic rename,
+            # including when the destination is on another disk. A canceled or
+            # failed exporter must never truncate a previously woven file.
+            with tempfile.TemporaryDirectory(prefix=".layerloom-weave-", dir=os.path.dirname(os.path.abspath(output_path))) as output_dir:
+                with tempfile.TemporaryDirectory(prefix="weave-job-", dir=self._temp_dir) as job_dir:
+                    staged_path = os.path.join(output_dir, os.path.basename(output_path))
+                    cmd = worker_command("weave", [ "-i", input_3mf, "-o", staged_path, "--no-export-stls", "--first-layer-color", first_layer_color])
+                    if step is not None:
+                        cmd += ["--step", str(step)]
+                    _log("INFO", "[weave] running:", " ".join(cmd))
+                    t0 = time.perf_counter()
+                    try:
+                        proc = run_gui_process(self, cmd, label="Weaving layers", temp_dir=job_dir)
+                    except GuiProcessCancelled:
+                        _log("INFO", "[weave] canceled; current model and previous output kept")
+                        self.status_bar.showMessage("Weave canceled. Your model and any previous output were kept.", 8000)
+                        return None
+                    log_worker_result("weave", proc)
+                    _perf_log("subprocess weave", t0, extra=f"returncode={proc.returncode}")
+                    if proc.stdout:
+                        _log("DEBUG", "[weave stdout]\n" + proc.stdout)
+                    if proc.stderr:
+                        _log("DEBUG", "[weave stderr]\n" + proc.stderr)
+                    if proc.returncode != 0:
+                        self._error("Weave Error", proc.stderr or proc.stdout or "Weave failed.")
+                        return None
+                    if not os.path.isfile(staged_path):
+                        self._error("Weave", "Weave completed, but its output file was not found. Previous output was kept.")
+                        return None
+                    os.replace(staged_path, output_path)
+                    return output_path
         except Exception as e:
             self._error("Weave", f"Weave failed: {e}")
             return None
@@ -5407,14 +5421,14 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         out_dir = file_dialogs.get_existing_directory(self, "Choose output folder for woven 3MF")
         if not out_dir:
             return
-        output_source = self.source_file_path or self.base_file
-        base = os.path.splitext(os.path.basename(output_source))[0]
-        base = re.sub(r"^(preview_id_|tmp_weave_)+", "", base)
+        document_path = getattr(self, "document_path", None) or getattr(self, "source_file_path", None)
+        display_name = os.path.basename(document_path) if document_path else _clean_model_display_name(self.base_file)
+        base = os.path.splitext(display_name)[0]
         final_woven_path = os.path.join(out_dir, f"{base}_woven.3mf")
         if os.path.exists(final_woven_path):
             if not self._confirm("Overwrite?", f"File already exists:\n{final_woven_path}\n\nOverwrite it?"):
                 return
-        with tempfile.TemporaryDirectory(prefix="layerloom_gui_weave_") as weave_work_dir:
+        with tempfile.TemporaryDirectory(prefix="layerloom_gui_weave_", dir=self._temp_dir) as weave_work_dir:
             try:
                 tmp_out = os.path.join(weave_work_dir, "labeled_input.3mf")
                 plan = self._materialize_current_model(tmp_out, include_assignments=True)
@@ -5444,19 +5458,27 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             self.transform_info_label.setStyleSheet("color: #ffb347;")
             self._prepare_for_heavy_preview_build()
             self._pending_source_hex_by_name = {}
-            stamped_woven = _stamp_ids_only(woven)
+            stamped_woven = self._stamp_ids_only(woven)
+            self.document_path = woven
             self._load_canonical_model(stamped_woven)
             self._refresh_preview_from_current_file(force=True)
             _log("INFO", f"[weave] woven model loaded in large-file safety mode → {woven}")
-            self.status_bar.showMessage(f"Weave complete in safety mode: {os.path.basename(woven)}", 5000)
+            self.status_bar.showMessage(
+                f"Weave complete in safety mode: {os.path.basename(woven)}. "
+                "Parts are grouped by filament color; reopen the source model to edit original recipes."
+            )
             return
         self._postweave_pat_audit(woven, "[post-weave PAT check]")
-        stamped_woven = _stamp_ids_only(woven)
+        stamped_woven = self._stamp_ids_only(woven)
         if stamped_woven != woven:
             _log("INFO", f"Previewing ID-stamped *woven* temp copy: {stamped_woven}")
+        self.document_path = woven
         self._load_canonical_model(stamped_woven)
         _log("INFO", f"[weave] woven model loaded → {woven}")
-        self.status_bar.showMessage(f"Weave complete: {os.path.basename(woven)}", 5000)
+        self.status_bar.showMessage(
+            f"Weave complete: {os.path.basename(woven)}. "
+            "Parts are grouped by filament color; reopen the source model to edit original recipes."
+        )
 
     def _on_preview(self):
         if not (self.base_file or self.current_file) or not (_TRIMESH_OK and _PYVISTA_OK):
@@ -5473,6 +5495,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         if not self._ensure_transform_preview_current(quiet=False):
             return
         self._build_or_rebuild_viewer()
+        self._tint_viewer_from_assignments()
 
     # ---------- viewer + selection ----------
     def _set_camera_view(self, which: str):
@@ -5638,7 +5661,13 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
 
     # ---------- summary / lifecycle ----------
     def _refresh_status_summary(self):
-        model_text = _clean_model_display_name(self.base_file or self.current_file) if (self.base_file or self.current_file) else "No model loaded"
+        document_path = getattr(self, "document_path", None)
+        if document_path:
+            model_text = os.path.basename(document_path)
+        elif self.base_file or self.current_file:
+            model_text = _clean_model_display_name(self.base_file or self.current_file)
+        else:
+            model_text = "No model loaded"
         mode_text = self._tool_mode_label()
         summary = f"{model_text}  |  Parts: {len(self.model_objects)}  |  Palette: {self.current_palette_name}  |  Mode: {mode_text}"
         if self.large_model_mode:
@@ -5647,16 +5676,14 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         self.setWindowTitle(f"{APP_TITLE} — {model_text}" if model_text else APP_TITLE)
 
     def closeEvent(self, event):
+        _log("INFO", "Exiting. Cleaning up window previews...")
         self._cancel_selection_flashes()
-        _log("INFO", "Exiting. Cleaning up PLY cache...")
-        try:
-            if os.path.isdir(self.temp_ply_dir):
-                shutil.rmtree(self.temp_ply_dir)
-            self._ply_cache_signature = None
-        except Exception as e:
-            _log("WARN", f"Could not clean cache on exit: {e}")
         if self.viewer:
             self.viewer.close()
+        try:
+            self._cleanup_temp_workspace()
+        except Exception as e:
+            _log("WARN", f"Could not clean window previews on exit: {e}")
         gc.collect()
         super().closeEvent(event)
 
