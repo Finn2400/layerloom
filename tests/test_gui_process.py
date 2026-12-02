@@ -325,7 +325,7 @@ def test_frozen_gui_launches_bundled_worker_in_its_own_session(tmp_path):
     pytest.importorskip("qtpy")
     helper = tmp_path / "relocated worker"
     helper.write_text(
-        f"#!{sys.executable}\n"
+        "#!/usr/bin/env python\n"
         "import os, sys\n"
         "from layerloom.worker import main\n"
         "status = main(sys.argv[1:])\n"
@@ -346,5 +346,9 @@ assert '"repair"' in result.stdout, result
 """
     subprocess.run(
         [sys.executable, "-c", script, str(helper)], check=True, timeout=30,
-        env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
+        env={
+            **os.environ,
+            "QT_QPA_PLATFORM": "offscreen",
+            "PATH": os.pathsep.join([os.path.dirname(sys.executable), os.environ["PATH"]]),
+        },
     )
