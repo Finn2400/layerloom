@@ -42,7 +42,9 @@ _BASE_VIEWER = _V58.EmbeddedPVViewer
 
 class V65InteractiveQtInteractor(_V58.QtInteractor):
     def __init__(self, owner, parent=None):
-        super().__init__(parent)
+        # All scene changes and native camera interaction request rendering.
+        # Avoid QtInteractor's default 5 Hz redraw of an unchanged/hidden model.
+        super().__init__(parent, auto_update=False)
         self._owner = owner
 
     def mousePressEvent(self, event):
@@ -224,6 +226,7 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
                     lighting=False,
                     pickable=False,
                     reset_camera=False,
+                    render=False,
                 )
             if margin_mesh is not None:
                 self.plate_margin_actor = self.plotter.add_mesh(
@@ -235,6 +238,7 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
                     lighting=False,
                     pickable=False,
                     reset_camera=False,
+                    render=False,
                 )
         except Exception:
             self.plate_boundary_actor = None
@@ -1562,6 +1566,22 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
         self._preview_file_path = None
         self._preview_original_bounds = None
         super().__init__()
+        # Separate file-based path: no full source or woven mesh is loaded into VTK.
+        tools = next((action.menu() for action in self.menuBar().actions()
+                      if action.menu() is not None and action.text().replace("&", "") == "Tools"), None)
+        if tools is None:
+            tools = self.menuBar().addMenu("Tools")
+        tools.addSeparator()
+        self.contour_weave_action = tools.addAction("Weave prepared 3MF — experimental…", self._open_contour_weave)
+        self._contour_weave_dialog = None
+
+    def _open_contour_weave(self):
+        from layerloom.contour_gui import create_contour_dialog
+        if self._contour_weave_dialog is None:
+            self._contour_weave_dialog = create_contour_dialog(self)
+        self._contour_weave_dialog.show()
+        self._contour_weave_dialog.raise_()
+        self._contour_weave_dialog.activateWindow()
 
     def _build_ui(self):
         super()._build_ui()

@@ -50,6 +50,7 @@ Issues = "https://github.com/Finn2400/layerloom/issues"
 desktop = [
   "pyinstaller==6.22.3",
 ]
+contour = ["shapely>=2.1"]
 gui = [
   "lib3mf>=2.3",
   "pygltflib>=1.16",
@@ -62,6 +63,7 @@ gui = [
   "PyQt5-Qt5==5.15.19; sys_platform != 'win32'",
 ]
 bench = [
+  "psutil>=5.9",
   "matplotlib>=3.7",
   "pandas>=2.0",
 ]

@@ -32,6 +32,10 @@ recursive-include packaging/macos *.py *.spec *.txt *.html *.md
 recursive-include packaging/windows *.py *.spec *.iss *.txt *.html *.md
 include docs/*.md
 recursive-include docs/validation *.md
+recursive-include docs/benchmarks/layer-contour *.md *.json *.png *.py
+include scripts/benchmark_contour_stress.py
+include scripts/prepare_contour_benchy.py
+recursive-include tests/fixtures *.wkb
 include docs/images/layerloom_applications_overview.jpg
 include docs/images/mac-first-open.svg
 include examples/*.md

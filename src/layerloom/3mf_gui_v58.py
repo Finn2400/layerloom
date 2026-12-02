@@ -930,16 +930,17 @@ class PVWindow:
             self._clear_surface_highlight()
             if self.point_label_actor is not None:
                 try:
-                    self.plotter.remove_actor(self.point_label_actor, reset_camera=False)
+                    self.plotter.remove_actor(self.point_label_actor, reset_camera=False, render=False)
                 except Exception:
                     pass
             for actor in list(self.actors_by_name.values()):
                 try:
-                    self.plotter.remove_actor(actor, reset_camera=False)
+                    self.plotter.remove_actor(actor, reset_camera=False, render=False)
                 except Exception:
                     pass
             try:
-                self.plotter.render()
+                if not hasattr(self.plotter, "isVisible") or self.plotter.isVisible():
+                    self.plotter.render()
             except Exception:
                 pass
         self.actors_by_name.clear()
@@ -1032,7 +1033,7 @@ class PVWindow:
                     _log("WARN", f"[build_scene] In-memory cache miss: '{record.instance_key}'")
                     continue
                 try:
-                    act = p.add_mesh(poly, name=record.actor_name, color="#d3d3d3", pickable=True, reset_camera=False)
+                    act = p.add_mesh(poly, name=record.actor_name, color="#d3d3d3", pickable=True, reset_camera=False, render=False)
                 except Exception as e:
                     _log("ERROR", f"[build_scene] Failed to add in-memory mesh '{record.actor_name}': {e}")
                     continue
@@ -1043,7 +1044,8 @@ class PVWindow:
                     act.prop.specular = 0.0
                     act.prop.interpolation = "gouraud"
                 added += 1
-                name_labels.append((poly.center, record.display_name))
+                if getattr(self, "show_part_labels", True):
+                    name_labels.append((poly.center, record.display_name))
             self.actor_name_to_instance = dict(manifest.actor_name_to_instance)
             self.actors_by_name = {record.actor_name: p.actors[record.actor_name] for record in manifest.records if record.actor_name in p.actors}
         else:
@@ -1062,7 +1064,7 @@ class PVWindow:
                     _log("ERROR", f"[build_scene] Failed to read PLY '{ply_path}': {e}")
                     continue
 
-                act = p.add_mesh(poly, name=nm, color="#d3d3d3", pickable=True, reset_camera=False)
+                act = p.add_mesh(poly, name=nm, color="#d3d3d3", pickable=True, reset_camera=False, render=False)
                 if act.mapper:
                     act.mapper.scalar_visibility = False
                 if act.prop:
@@ -1070,7 +1072,8 @@ class PVWindow:
                     act.prop.specular = 0.0
                     act.prop.interpolation = "gouraud"
                 added += 1
-                name_labels.append((poly.center, _clean_part_display_name(nm)))
+                if getattr(self, "show_part_labels", True):
+                    name_labels.append((poly.center, _clean_part_display_name(nm)))
 
             self.actors_by_name = {nm: p.actors[nm] for nm in names_in_order if nm in p.actors}
 
@@ -1083,9 +1086,10 @@ class PVWindow:
         if not self.actors_by_name:
             _log("DEBUG", "!! WARNING: 'self.actors_by_name' map is EMPTY.")
             
-        for nm in self.actors_by_name:
-            oid = _oid_from_labeled_name(nm)
-            _log("DEBUG", f"   MAP KEY: '{nm:40s}'  →  OID={oid or '?'}  (Actor: {self.actors_by_name[nm]})")
+        if LOG_LEVEL <= LOG_LEVELS["DEBUG"]:
+            for nm in self.actors_by_name:
+                oid = _oid_from_labeled_name(nm)
+                _log("DEBUG", f"   MAP KEY: '{nm:40s}'  →  OID={oid or '?'}  (Actor: {self.actors_by_name[nm]})")
 
         # Check for discrepancies
         xml_names_set = set(names_in_order)
@@ -1112,14 +1116,15 @@ class PVWindow:
                 text_color="black",
                 point_color=None,
                 render_points_as_spheres=False,
+                render=False,
             )
             _log("INFO", f"[viewer] added {len(texts)} point label(s)")
 
-        p.reset_camera()
+        p.reset_camera(render=False)
         p.render()
         _log("INFO", "[viewer] initial render complete")
 
-    def set_color_by_name(self, name: str, hexv: str, force_flash: bool = False):
+    def set_color_by_name(self, name: str, hexv: str, force_flash: bool = False, *, render: bool = True):
         act = self.actors_by_name.get(name)
         if not act:
             _log("WARN", f"set_color_by_name: No actor found for key '{name}'")
@@ -1135,13 +1140,16 @@ class PVWindow:
             act.prop.diffuse = 1.0
             act.prop.specular = 0.0
             act.prop.interpolation = 'gouraud'
-            self.plotter.render()
+            if render:
+                self.plotter.render()
         else:
             _log("WARN", f"set_color_by_name: Actor '{name}' has no 'prop' attribute.")
 
     def bulk_tint(self, n2h: Dict[str, str]):
         for nm, hx in n2h.items():
-            self.set_color_by_name(nm, hx)
+            self.set_color_by_name(nm, hx, render=False)
+        if n2h and self.plotter:
+            self.plotter.render()
 
     def set_callbacks(self, on_pick=None, on_rotation_commit=None, on_surface_commit=None):
         if on_pick is not None:
@@ -1289,7 +1297,7 @@ class PVWindow:
             return
         for actor in list(self.gizmo_actors.values()):
             try:
-                self.plotter.remove_actor(actor, reset_camera=False)
+                self.plotter.remove_actor(actor, reset_camera=False, render=False)
             except Exception:
                 pass
         self.gizmo_actors.clear()
@@ -3631,12 +3639,13 @@ class EmbeddedPVViewer(PVWindow):
         return p
 
     def _clear_layer_preview(self):
+        self._static_plate_overlay_built = False
         if not self.plotter:
             self._layer_preview_actors = []
             return
         for actor in list(self._layer_preview_actors):
             try:
-                self.plotter.remove_actor(actor, reset_camera=False)
+                self.plotter.remove_actor(actor, reset_camera=False, render=False)
             except Exception:
                 pass
         self._layer_preview_actors = []
@@ -3861,7 +3870,8 @@ class EmbeddedPVViewer(PVWindow):
             _log("WARN", f"[viewer] static plate overlay unavailable: {e}")
 
     def _rebuild_layer_preview(self):
-        self._rebuild_static_plate_overlay()
+        if not getattr(self, "_static_plate_overlay_built", False):
+            self._rebuild_static_plate_overlay()
 
     def set_layer_preview(self, layer_height: float, scale: float):
         self._layer_height = max(float(layer_height), 0.001)
@@ -3951,7 +3961,8 @@ class EmbeddedPVViewer(PVWindow):
             except Exception:
                 pass
             self.plotter.reset_camera_clipping_range()
-            self.plotter.render()
+            if self.plotter.isVisible():
+                self.plotter.render()
         except Exception as e:
             _log("WARN", f"[viewer] default camera setup failed: {e}")
 
