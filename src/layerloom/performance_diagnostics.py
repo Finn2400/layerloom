@@ -584,19 +584,38 @@ class PerformanceDialog(QtWidgets.QDialog):
 
     def _quality(self, reduced):
         if reduced:
-            self._original_quality = []
-            for plotter in _plotters(self._window).values():
-                self._original_quality.append((plotter, plotter.ren_win.GetMultiSamples(),
-                    bool(plotter.renderer.GetUseFXAA()),
-                    getattr(plotter.renderer._render_passes, '_ssaa_pass', None) is not None))
-                plotter.disable_anti_aliasing(); plotter.render()
-        elif self._original_quality is not None:
-            for plotter, samples, fxaa, ssaa in self._original_quality:
+            self._original_quality = [
+                (plotter, plotter.ren_win.GetMultiSamples(),
+                 bool(plotter.renderer.GetUseFXAA()),
+                 getattr(plotter.renderer._render_passes, '_ssaa_pass', None) is not None)
+                for plotter in _plotters(self._window).values()
+            ]
+        if self._original_quality is None:
+            return
+        for plotter, samples, fxaa, ssaa in self._original_quality:
+            # Render passes own GL resources. The other workspace may have
+            # left a different Qt context current, or may never have been shown.
+            qt_gl = isinstance(plotter, QtWidgets.QOpenGLWidget) and plotter.isValid()
+            if qt_gl:
+                plotter.makeCurrent()
+            try:
                 plotter.disable_anti_aliasing()
-                plotter.ren_win.SetMultiSamples(samples)
-                if ssaa:plotter.enable_anti_aliasing('ssaa')
-                elif fxaa:plotter.enable_anti_aliasing('fxaa')
-                plotter.render()
+                if not reduced:
+                    plotter.ren_win.SetMultiSamples(samples)
+                    if ssaa:
+                        plotter.enable_anti_aliasing('ssaa')
+                    elif fxaa:
+                        plotter.enable_anti_aliasing('fxaa')
+            finally:
+                if qt_gl:
+                    plotter.doneCurrent()
+            if plotter.isVisible():
+                if isinstance(plotter, QtWidgets.QOpenGLWidget):
+                    # Let Qt bind this widget's framebuffer in paintGL.
+                    plotter.update()
+                else:
+                    plotter.render()
+        if not reduced:
             self._original_quality = None
 
     def closeEvent(self, event):

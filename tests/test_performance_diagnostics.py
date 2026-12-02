@@ -8,6 +8,20 @@ pytestmark = pytest.mark.skipif(os.environ.get('LAYERLOOM_RUN_DESKTOP_INTEGRATIO
                                 reason='Requires a native Qt/VTK display')
 
 
+@pytest.fixture(scope="module")
+def diagnostics_app():
+    from qtpy import QtWidgets
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def finish_window_teardown(diagnostics_app):
+    from qtpy import QtCore
+    yield
+    diagnostics_app.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
+    diagnostics_app.processEvents()
+
+
 @pytest.fixture
 def performance_log(tmp_path, monkeypatch):
     import logging
