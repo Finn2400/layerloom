@@ -289,7 +289,7 @@ def test_partial_top_uses_global_nominal_layer_midpoint():
     bands = reconstruct_layers(mesh, layer_height=0.2, z0=0)
     assert len(bands) == 2
     assert [b.index for b in bands] == [0, 1]
-    assert [(b.low, b.high) for b in bands] == pytest.approx([(0, 0.2), (0.2, 0.4)])
+    np.testing.assert_allclose([(b.low, b.high) for b in bands], [(0, 0.2), (0.2, 0.4)])
     assert [b.sample_z for b in bands] == pytest.approx([0.1, 0.3])
     assert all(b.profile.ok and b.mesh is not None for b in bands)
     assert bands[-1].mesh.bounds[1, 2] == pytest.approx(0.4)
