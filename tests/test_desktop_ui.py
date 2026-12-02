@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +42,7 @@ def desktop(application, monkeypatch):
     window.show()
     application.processEvents()
     yield window, controller, errors, module
+    _wait_for_document_load(window)
     window.paint_panel.editor.dirty = False
     window.close()
     if controller.example_directory:
@@ -48,6 +50,13 @@ def desktop(application, monkeypatch):
     window.deleteLater()
     application.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)
     application.processEvents()
+
+
+def _wait_for_document_load(window):
+    deadline = time.monotonic() + 10
+    while window.paint_panel.editor._loading:
+        assert time.monotonic() < deadline, "Dropped model did not finish loading"
+        QtTest.QTest.qWait(10)
 
 
 def _click_paint_mode(window, enabled):
@@ -83,6 +92,7 @@ def test_drop_registers_real_model_instead_of_viewer_only_mesh(desktop, applicat
     viewport = window.paint_panel.editor.plotter if paint else window.viewer.plotter
     source = find_example_file("tutorial_cmy_cubes.3mf")
     assert _drop_files(application, viewport, [QtCore.QUrl.fromLocalFile(str(source))]) == (True, True)
+    _wait_for_document_load(window)
     assert window.paint_panel.editor.document is not None
     assert window._shared_paint_active()
     assert len(window.model_objects) == 4
