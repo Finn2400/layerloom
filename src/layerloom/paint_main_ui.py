@@ -242,12 +242,9 @@ class PaintWorkspaceHostMixin:
         self._paint_pending_source = None
         if Path(path).suffix.lower() in {".glb", ".gltf"} and not self._paint_active():
             return self._open_region_model(path)
-        opened = self.paint_panel.editor.start_open_path(path) if background else self.paint_panel.open_path(path)
-        if opened:
-            self._glb_geometry_issues = []
-            self._glb_surface_partition_supported = False
-            self._glb_surface_partition_error = None
-        return opened
+        if background:
+            return self.paint_panel.editor.start_open_path(path)
+        return self.paint_panel.open_path(path)
 
     def _open_region_model(self, path):
         old_document = self.paint_panel.editor.document

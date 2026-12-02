@@ -276,7 +276,9 @@ def test_weave_publishes_only_completed_output(tmp_path, monkeypatch, outcome):
     tree = ast.parse(source.read_text(encoding="utf-8"))
     owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "QtAssignColorsApp")
     method = next(node for node in owner.body if isinstance(node, ast.FunctionDef) and node.name == "_run_weave_subprocess")
-    namespace = {"os": os, "sys": sys, "tempfile": tempfile, "time": time,
+    from layerloom.runtime import worker_command, log_worker_result, worker_failure_message
+    namespace = {"worker_command": worker_command, "log_worker_result": log_worker_result,
+                 "worker_failure_message": worker_failure_message, "os": os, "sys": sys, "tempfile": tempfile, "time": time,
                  "Optional": __import__("typing").Optional, "_log": lambda *args: None,
                  "_perf_log": lambda *args, **kwargs: None}
     exec(compile(ast.Module(body=[method], type_ignores=[]), str(source), "exec"), namespace)
@@ -292,7 +294,7 @@ def test_weave_publishes_only_completed_output(tmp_path, monkeypatch, outcome):
     def exporter(parent, command, *, label, temp_dir):
         staged = Path(command[command.index("-o") + 1])
         assert staged != destination and staged.parent.parent == tmp_path
-        assert "--no-stls" in command
+        assert "--no-export-stls" in command
         assert Path(temp_dir).parent == workspace
         assert destination.read_bytes() == b"previous successful output"
         if outcome != "missing":

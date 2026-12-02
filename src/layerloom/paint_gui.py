@@ -173,6 +173,14 @@ class PaintInteractor(QtInteractor):
         super().mouseReleaseEvent(event)
 
 
+def _open_paint_document(path, **options):
+    document = load_paint_document(path, **options)
+    if Path(path).suffix.lower() != ".llpaint":
+        from .paint_model import center_document_on_plate
+        center_document_on_plate(document)
+    return document
+
+
 class LoadWorker(QtCore.QObject):
     """Read CPU/file data only; the receiving GUI thread owns all VTK actors."""
 
@@ -188,7 +196,7 @@ class LoadWorker(QtCore.QObject):
     @QtCore.Slot()
     def run(self):
         try:
-            self.succeeded.emit(load_paint_document(self.path, stage=self.stage.emit))
+            self.succeeded.emit(_open_paint_document(self.path, stage=self.stage.emit))
         except Exception as exc:
             traceback.print_exc()
             self.failed.emit(str(exc) or ("There was not enough memory to open this model."
@@ -742,10 +750,7 @@ class PaintWindow(QtWidgets.QMainWindow):
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
         QtWidgets.QApplication.processEvents()
         try:
-            document = load_paint_document(str(path))
-            if Path(path).suffix.lower() != ".llpaint":
-                from .paint_model import center_document_on_plate
-                center_document_on_plate(document)
+            document = _open_paint_document(str(path))
             self.set_document(document)
             self._report_opened(document, path)
             return True

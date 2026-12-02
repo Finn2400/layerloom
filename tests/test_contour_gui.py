@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 
 import sys
 import time
@@ -16,8 +15,11 @@ QtCore=pytest.importorskip('qtpy.QtCore')
 
 @pytest.fixture(scope='module')
 def app():
-    instance=QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    yield instance
+    with pytest.MonkeyPatch.context() as env:
+        if "QT_QPA_PLATFORM" not in os.environ:
+            env.setenv("QT_QPA_PLATFORM", "offscreen")
+        instance = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        yield instance
 
 
 def wait_until(app, predicate, seconds=5):

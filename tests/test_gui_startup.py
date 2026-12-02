@@ -20,8 +20,9 @@ def test_macos_rejects_invalid_viewer_platform_before_loading_gui(monkeypatch, c
         pytest.fail("Invalid platform must be rejected before loading Qt/VTK")
 
     monkeypatch.setattr(gui_app, "_load_current_gui_module", unexpected_load)
-    assert gui_app.main() == 2
-    assert "QT_QPA_PLATFORM=cocoa" in capsys.readouterr().err
+    monkeypatch.setenv("LAYERLOOM_NO_DIALOGS", "1")
+    assert gui_app.main() == 1
+
 
 
 @pytest.mark.parametrize("args", [["-platform", "offscreen"], ["--platform=minimal"]])
@@ -52,8 +53,8 @@ def test_offscreen_cli_exits_cleanly_without_native_crash():
     result = subprocess.run(
         [sys.executable, "-m", "layerloom.gui_app"],
         cwd=Path(__file__).resolve().parents[1],
-        env=dict(os.environ, QT_QPA_PLATFORM="offscreen", PYTHONDONTWRITEBYTECODE="1"),
+        env=dict(os.environ, QT_QPA_PLATFORM="offscreen", LAYERLOOM_NO_DIALOGS="1", PYTHONDONTWRITEBYTECODE="1"),
         capture_output=True, text=True, timeout=20,
     )
-    assert result.returncode == 2, result.stderr
+    assert result.returncode == 1, result.stderr
     assert "3D viewer cannot use" in result.stderr

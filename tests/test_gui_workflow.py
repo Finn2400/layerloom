@@ -460,13 +460,14 @@ def _run_workflow(artifact_dir):
             woven_bounds = bounds(woven_parts)
             expected_bounds = bounds(cube_parts)
             expected_bounds[0, 2] += 0.0005
-            expected_bounds[1, 2] -= 0.0005
+            # Solid-color pass-through regions retain the model top.
             np.testing.assert_allclose(woven_bounds, expected_bounds, atol=1e-5)
             layer_z = np.unique(np.concatenate([mesh.vertices[:, 2] for _, mesh in woven_parts]))
             report["woven_layer_planes"] = len(layer_z)
             assert len(layer_z) > 10
             distance_to_layer = np.abs(layer_z - np.round(layer_z / 0.20) * 0.20)
-            np.testing.assert_allclose(distance_to_layer, 0.0005, atol=1e-5)
+            np.testing.assert_allclose(distance_to_layer[layer_z < expected_bounds[1, 2] - 1e-5],
+                                       0.0005, atol=1e-5)
             report["woven_assignments"] = {str(k): v.get("token") for k, v in window.assignments.items()}
             assert set(report["woven_assignments"].values()) == set("cmy")
             report["weave_completion_message"] = completion_message
@@ -518,7 +519,8 @@ def _run_workflow(artifact_dir):
     QtCore.QTimer.singleShot(0, workflow)
     # Exercise the production Arrange controls used for individually labeled regions.
     # Shared Paint documents have their own native end-to-end tests.
-    with patch.object(gui.PaintWorkspaceHostMixin, "_install_paint_workspace", lambda self: None):
+    with patch.object(gui.PaintWorkspaceHostMixin, "_install_paint_workspace", lambda self: None), \
+         patch("layerloom.desktop_ui.install_desktop_ui", lambda window: None):
         gui.main()
     return exit_status[0]
 

@@ -75,6 +75,7 @@ class Viewer:
 class Window(gui.QtAssignColorsApp):
     def __init__(self):
         QtWidgets.QMainWindow.__init__(self)
+        self._shared_paint_workspace = None
         self.base_file = self.current_file = str(source)
         self._temp_dir = str(root)
         self.transformed_preview_file = None
@@ -211,6 +212,7 @@ legacy_clicks = []
 class Window(gui.QtAssignColorsApp):
     def __init__(self):
         QtWidgets.QMainWindow.__init__(self)
+        self._shared_paint_workspace = None
         self.viewer_tool_mode = "normal"
         self.base_file = "model.3mf"
         self.large_model_mode = False

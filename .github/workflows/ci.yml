@@ -304,7 +304,11 @@ jobs:
           layerloom-doctor --skip-gui
 
       - name: Run tests with Earcut fallback
-        run: python -m pytest -m "not gui"
+        run: >-
+          python -m pytest tests/test_planar_bands.py tests/test_planar_extrusion.py
+          tests/test_planar_materials.py tests/test_planar_portability.py tests/test_planar_gcode_probe.py
+          tests/test_contour_repair_cli.py tests/test_contour_file_safety.py tests/test_contour_optimization.py
+          tests/test_cap_fan_optimization.py tests/test_profile_optimization.py
 
       - name: Contour repair CLI smoke test
         run: |

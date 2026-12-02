@@ -39,7 +39,11 @@ class SharedPaintWorkspace:
         try:
             self.model = PaintWorkspaceModel(document)
             host._paint_pending_source = None
+            host._glb_geometry_issues = []
+            host._glb_surface_partition_supported = False
+            host._glb_surface_partition_error = None
             host.source_file_path = document.source_path
+            host.document_path = document.source_path
             # Legacy controls use these values as loaded-state/display labels.
             # Shared-model operations never read these paths as geometry.
             host.base_file = document.source_path or "Paint project"

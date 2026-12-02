@@ -128,7 +128,8 @@ class _Interface:
             faces=[]
             for triangle in triangles.geoms:
                 xy=np.asarray(triangle.exterior.coords)[:3]
-                cross=np.cross(xy[1]-xy[0],xy[2]-xy[0])
+                ab, ac = xy[1] - xy[0], xy[2] - xy[0]
+                cross = ab[0] * ac[1] - ab[1] * ac[0]
                 if (cross>0)!=up:xy=xy[::-1]
                 faces.append([self.vertex(group_id,self.owner.key(point)) for point in xy])
             if faces:self.owner.emit_faces(np.asarray(faces,dtype=np.int64))

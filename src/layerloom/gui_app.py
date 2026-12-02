@@ -54,17 +54,14 @@ def main() -> int:
     """Launch the current LayerLoom GUI."""
     from .app_logging import initialize_logs, install_qt_message_logging, report_startup_failure
     try:
-        _validate_gui_environment()
-    except RuntimeError as exc:
-        print(exc, file=sys.stderr)
-        return 2
-    try:
         initialize_logs()
+        _validate_gui_environment()
         install_qt_message_logging()
         return int(_load_current_gui_module().main())
     except Exception as exc:
         if isinstance(exc, ModuleNotFoundError):
             print(_GUI_EXTRAS_HELP, file=sys.stderr)
+        print(exc, file=sys.stderr)
         report_startup_failure(exc)
         return 1
 

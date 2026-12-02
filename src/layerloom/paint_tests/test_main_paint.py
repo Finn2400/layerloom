@@ -1018,7 +1018,7 @@ def test_main_open_shows_background_progress_and_locks_both_views(main_window, m
         assert release.wait(5)
         return example_document("cube", 8)
     monkeypatch.setattr(paint_gui, "load_paint_document", read)
-    monkeypatch.setattr(QtWidgets.QFileDialog, "getOpenFileName", lambda *args: ("model.3mf", ""))
+    monkeypatch.setattr(file_dialogs, "get_open_file_name", lambda *args: ("model.3mf", ""))
     monkeypatch.setattr(QtWidgets.QMessageBox, "critical", lambda *args: errors.append(args[-1]))
     try:
         main_window._on_open()
