@@ -1,8 +1,8 @@
 # Windows standalone app
 
-**[Download Windows setup](https://github.com/Finn2400/layerloom/releases/download/windows-0.6.4a7-preview2/LayerLoom-0.6.4a7-windows-x64-setup.exe)**
+**[Download Windows setup](https://github.com/Finn2400/layerloom/releases/download/v0.6.4a8/LayerLoom-0.6.4a8-windows-x64-setup.exe)**
 for a 64-bit Intel/AMD PC. This is an early-access Windows preview.
-[Release details and checksums](https://github.com/Finn2400/layerloom/releases/tag/windows-0.6.4a7-preview2).
+[Release details and checksums](https://github.com/Finn2400/layerloom/releases/tag/v0.6.4a8).
 
 To try it:
 

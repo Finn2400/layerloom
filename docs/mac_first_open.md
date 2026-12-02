@@ -1,6 +1,6 @@
 # First open on a Mac
 
-Download the **[Mac app](https://github.com/Finn2400/layerloom/releases/tag/v0.6.4a7)**,
+Download the **[Mac app](https://github.com/Finn2400/layerloom/releases/tag/v0.6.4a8)**,
 copy it to Applications, and open it. No Python or Terminal setup is needed.
 This guide covers the standalone app; [source users have separate instructions](install.md#download-and-run-the-source).
 
@@ -72,7 +72,7 @@ reopen it with **Open…**. Export a separate
 those colors. It does not retain editable face paint. See the [tutorial](tutorial.md)
 for selection tools, the larger Benchy example, and export limits.
 
-These instructions accompany **0.6.4a7**. Use **Help → Copy diagnostics** to
+These instructions accompany **0.6.4a8**. Use **Help → Copy diagnostics** to
 confirm the build and follow the instructions supplied with that download.
 
 Python and the required libraries are inside the app. Once first-open approval

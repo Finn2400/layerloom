@@ -1,6 +1,6 @@
 # LayerLoom Paint and Weave Tutorial
 
-This guide covers LayerLoom **0.6.4a7** and the current source build.
+This guide covers LayerLoom **0.6.4a8** and the current source build.
 
 Start with the bundled Benchy using **Load example**, or use the smaller CMY cubes
 from the Help menu for a faster test. You do not need a separate model download.

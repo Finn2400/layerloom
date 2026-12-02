@@ -7,9 +7,9 @@ colors, and export a printable file for your slicer.
 
 ## Download for Mac
 
-**[Download for Apple Silicon](https://github.com/Finn2400/layerloom/releases/download/v0.6.4a7/LayerLoom-0.6.4a7-macos-arm64.dmg)** — M1/M2/M3/M4 or newer, macOS 14+
+**[Download for Apple Silicon](https://github.com/Finn2400/layerloom/releases/download/v0.6.4a8/LayerLoom-0.6.4a8-macos-arm64.dmg)** — M1/M2/M3/M4 or newer, macOS 14+
 
-[Download for Intel](https://github.com/Finn2400/layerloom/releases/download/v0.6.4a7/LayerLoom-0.6.4a7-macos-x86_64.dmg) — macOS 15+
+[Download for Intel](https://github.com/Finn2400/layerloom/releases/download/v0.6.4a8/LayerLoom-0.6.4a8-macos-x86_64.dmg) — macOS 15+
 
 Not sure? **Apple menu → About This Mac** shows your chip and macOS version.
 You only need the DMG for your Mac. No Python, Git, Homebrew, or Terminal setup.
@@ -42,7 +42,7 @@ Some managed Macs do not allow exceptions.
 
 ## Download for Windows
 
-**[Download Windows setup](https://github.com/Finn2400/layerloom/releases/download/windows-0.6.4a7-preview2/LayerLoom-0.6.4a7-windows-x64-setup.exe)** — 64-bit Intel/AMD PCs, Windows 10 (2004+) or Windows 11.
+**[Download Windows setup](https://github.com/Finn2400/layerloom/releases/download/v0.6.4a8/LayerLoom-0.6.4a8-windows-x64-setup.exe)** — 64-bit Intel/AMD PCs, Windows 10 (2004+) or Windows 11.
 
 This is an **early-access Windows preview**. It includes Python and the required
 libraries; no Git, Terminal setup, or administrator password is needed.
@@ -70,7 +70,7 @@ For a smaller example, use the CMY cubes in the **Help** menu.
 
 ## Linux and source installation
 
-[Download the source ZIP](https://github.com/Finn2400/layerloom/releases/download/windows-0.6.4a7-preview2/LayerLoom-0.6.4a7-source.zip),
+[Download the source ZIP](https://github.com/Finn2400/layerloom/releases/download/v0.6.4a8/LayerLoom-0.6.4a8-source.zip),
 extract it, and open **START_HERE.html**. On Windows, double-click
 **Launch LayerLoom.bat** if you specifically want the source installation instead
 of Windows setup above. The launcher installs its own Python automatically;
@@ -81,8 +81,8 @@ after installation. GitHub's **Source code** ZIP is not the Mac app.
 
 ## More information
 
-[Mac release and checksums](https://github.com/Finn2400/layerloom/releases/tag/v0.6.4a7) ·
-[Windows preview and checksums](https://github.com/Finn2400/layerloom/releases/tag/windows-0.6.4a7-preview2) ·
+[Mac release and checksums](https://github.com/Finn2400/layerloom/releases/tag/v0.6.4a8) ·
+[Windows preview and checksums](https://github.com/Finn2400/layerloom/releases/tag/v0.6.4a8) ·
 [Developer installation](docs/install.md#developer-installation) ·
 [Report a problem](https://github.com/Finn2400/layerloom/issues)
 
