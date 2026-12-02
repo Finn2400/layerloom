@@ -178,7 +178,11 @@ def run_gui_process(
     timer.start(1000)
     try:
         program, arguments = str(command[0]), [str(arg) for arg in command[1:]]
-        if os.name != "nt":
+        if os.name != "nt" and getattr(sys, "frozen", False):
+            # The desktop executable starts Qt even when passed Python's -c.
+            # Launch the bundled worker directly and let it isolate its group.
+            arguments.insert(0, "--new-session")
+        elif os.name != "nt":
             executable = shutil.which(program)
             if executable is None:
                 raise OSError(f"Could not start {program}: executable not found or not executable")

@@ -317,3 +317,34 @@ def test_weave_publishes_only_completed_output(tmp_path, monkeypatch, outcome):
             assert "canceled" in messages[0][0]
     assert not list(workspace.iterdir())
     assert sorted(p.name for p in tmp_path.iterdir()) == ["existing.3mf", "workspace"]
+
+
+@pytest.mark.gui
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process sessions")
+def test_frozen_gui_launches_bundled_worker_in_its_own_session(tmp_path):
+    pytest.importorskip("qtpy")
+    helper = tmp_path / "relocated worker"
+    helper.write_text(
+        f"#!{sys.executable}\n"
+        "import os, sys\n"
+        "from layerloom.worker import main\n"
+        "status = main(sys.argv[1:])\n"
+        "assert os.getsid(0) == os.getpid()\n"
+        "sys.exit(status)\n"
+    )
+    helper.chmod(0o755)
+    script = """
+import sys
+from qtpy.QtWidgets import QApplication
+from layerloom.gui_process import run_gui_process
+app = QApplication([])
+sys.frozen = True
+sys.executable = '/nonexistent/desktop-app'
+result = run_gui_process(None, [sys.argv[1], '--capabilities'], label='Bundled worker')
+assert result.returncode == 0, result
+assert '"repair"' in result.stdout, result
+"""
+    subprocess.run(
+        [sys.executable, "-c", script, str(helper)], check=True, timeout=30,
+        env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
+    )
