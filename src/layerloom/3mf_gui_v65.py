@@ -18,6 +18,11 @@ from typing import Dict, Optional
 from layerloom.paint_main_ui import PaintWorkspaceHostMixin
 
 try:
+    from layerloom.transform_3mf import Bounds3D
+except ImportError:
+    from transform_3mf import Bounds3D
+
+try:
     import resource
 except Exception:
     resource = None
@@ -37,7 +42,9 @@ _BASE_VIEWER = _V58.EmbeddedPVViewer
 
 class V65InteractiveQtInteractor(_V58.QtInteractor):
     def __init__(self, owner, parent=None):
-        super().__init__(parent)
+        # All scene changes and native camera interaction request rendering.
+        # Avoid QtInteractor's default 5 Hz redraw of an unchanged/hidden model.
+        super().__init__(parent, auto_update=False)
         self._owner = owner
 
     def mousePressEvent(self, event):
@@ -148,6 +155,17 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
             "on",
         }
         self._profile_state = {}
+        self._scene_revision = 0
+        self._part_actor_numbers = {}
+        self._selected_part_names = set()
+        self._show_part_numbers = True
+        self._part_annotations_visible = True
+        self._part_annotation_actors = {}
+
+    def build_scene(self, *args, **kwargs):
+        result = super().build_scene(*args, **kwargs)
+        self._scene_revision += 1
+        return result
 
     def _ensure_plotter(self):
         plotter = super()._ensure_plotter()
@@ -155,6 +173,7 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
         return plotter
 
     def _teardown_scene(self):
+        self._clear_part_annotations()
         self._clear_selection_outline()
         self._whole_model_highlight = False
         self._plate_warning_state = None
@@ -207,6 +226,7 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
                     lighting=False,
                     pickable=False,
                     reset_camera=False,
+                    render=False,
                 )
             if margin_mesh is not None:
                 self.plate_margin_actor = self.plotter.add_mesh(
@@ -218,6 +238,7 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
                     lighting=False,
                     pickable=False,
                     reset_camera=False,
+                    render=False,
                 )
         except Exception:
             self.plate_boundary_actor = None
@@ -272,6 +293,7 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
             if self.tool_mode not in {"surface", "plate"}:
                 self._clear_surface_highlight()
         self.set_whole_model_highlight(self.tool_mode in {"move", "gizmo"})
+        self.refresh_part_annotations()
         self._set_viewer_cursor("default")
         if self.plotter:
             self.plotter.render()
@@ -1303,6 +1325,113 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
             max(b[5] for b in bounds),
         )
 
+    def _clear_part_annotation_actors(self):
+        for actor in self._part_annotation_actors.values():
+            if self.plotter is not None:
+                try:
+                    self.plotter.remove_actor(actor, reset_camera=False, render=False)
+                except (AttributeError, RuntimeError):
+                    pass
+        self._part_annotation_actors.clear()
+
+    def _clear_part_annotations(self):
+        self._clear_part_annotation_actors()
+        self._part_actor_numbers.clear()
+        self._selected_part_names.clear()
+        self._part_annotations_visible = True
+
+    def set_part_annotations(self, actor_numbers, selected_names, show_numbers=True):
+        """Identify preview actors without altering their geometry or material."""
+        self._part_actor_numbers = {str(name): str(number) for name, number in actor_numbers.items()}
+        self._selected_part_names = set(selected_names)
+        self._show_part_numbers = bool(show_numbers)
+        self.refresh_part_annotations()
+        if self.plotter is not None:
+            self.plotter.render()
+
+    def _set_point_labels_visible(self, visible):
+        super()._set_point_labels_visible(visible)
+        self._part_annotations_visible = bool(visible)
+        if visible:
+            # Drag previews transform actors, not their datasets. Read their
+            # final world bounds when restoring labels after commit or Escape.
+            self.refresh_part_annotations()
+        else:
+            for actor in self._part_annotation_actors.values():
+                actor.SetVisibility(False)
+
+    def refresh_part_annotations(self):
+        """Rebuild inexpensive world-space anchors after placement changes."""
+        self._clear_part_annotation_actors()
+        if self.plotter is None or not self._part_annotations_visible:
+            return
+        regular_points, regular_labels = [], []
+        selected_points, selected_labels, selected_bounds = [], [], []
+        for name, number in self._part_actor_numbers.items():
+            if not self._show_part_numbers and name not in self._selected_part_names:
+                continue
+            actor = self.actors_by_name.get(name)
+            if actor is None:
+                continue
+            try:
+                if hasattr(actor, "GetVisibility") and not actor.GetVisibility():
+                    continue
+                bounds = _V58.np.asarray(actor.GetBounds(), dtype=_V58.np.float64)
+            except (AttributeError, RuntimeError, TypeError, ValueError):
+                continue
+            if bounds.shape != (6,) or not _V58.np.isfinite(bounds).all() or _V58.np.any(bounds[1::2] < bounds[::2]):
+                continue
+            center = 0.5 * (bounds[::2] + bounds[1::2])
+            label = f"#{number}"
+            if name in self._selected_part_names:
+                selected_points.append(center)
+                selected_labels.append(label)
+                selected_bounds.append(bounds)
+            elif self._show_part_numbers:
+                regular_points.append(center)
+                regular_labels.append(label)
+
+        for key, points, labels, selected in (
+            ("__v65_part_numbers__", regular_points, regular_labels, False),
+            ("__v65_selected_part_number__", selected_points, selected_labels, True),
+        ):
+            if not points:
+                continue
+            self._part_annotation_actors[key] = self.plotter.add_point_labels(
+                _V58.np.asarray(points),
+                labels,
+                name=key,
+                font_size=15 if selected else 12,
+                text_color="#1b2026",
+                shape_color="#f2c94c" if selected else "#e5ebf1",
+                shape_opacity=0.95,
+                margin=5 if selected else 3,
+                show_points=False,
+                always_visible=True,
+                pickable=False,
+                reset_camera=False,
+                render=False,
+            )
+        # Move and Rotate already identify the whole model. A separate box in
+        # View mode keeps the chosen part visible after its brief color flash.
+        if selected_bounds and self.tool_mode == "normal":
+            all_bounds = _V58.np.asarray(selected_bounds)
+            bounds = _V58.np.empty(6)
+            bounds[::2] = all_bounds[:, ::2].min(axis=0)
+            bounds[1::2] = all_bounds[:, 1::2].max(axis=0)
+            outline = _V58.pv.Cube(bounds=tuple(bounds)).extract_all_edges()
+            key = "__v65_selected_part_outline__"
+            self._part_annotation_actors[key] = self.plotter.add_mesh(
+                outline,
+                name=key,
+                color="#f2c94c",
+                line_width=3,
+                lighting=False,
+                pickable=False,
+                reset_camera=False,
+                render=False,
+            )
+
     def _clear_selection_outline(self):
         if self.plotter and self.selection_outline_actor is not None:
             try:
@@ -1427,9 +1556,113 @@ _V58.EmbeddedPVViewer = EmbeddedPVViewerV65
 
 class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
     def __init__(self):
+        self._part_numbers_by_oid = {}
+        self._part_number_source = None
         self.pending_target_center_xy = None
         self.applied_target_center_xy = None
+        self._preview_dataset_matrix = _V58.np.eye(4, dtype=_V58.np.float64)
+        self._preview_dataset_base_file = None
+        self._preview_file_matrix = None
+        self._preview_file_path = None
+        self._preview_original_bounds = None
         super().__init__()
+        # Separate file-based path: no full source or woven mesh is loaded into VTK.
+        tools = next((action.menu() for action in self.menuBar().actions()
+                      if action.menu() is not None and action.text().replace("&", "") == "Tools"), None)
+        if tools is None:
+            tools = self.menuBar().addMenu("Tools")
+        tools.addSeparator()
+        self.contour_weave_action = tools.addAction("Weave prepared 3MF — experimental…", self._open_contour_weave)
+        self._contour_weave_dialog = None
+
+    def _open_contour_weave(self):
+        from layerloom.contour_gui import create_contour_dialog
+        if self._contour_weave_dialog is None:
+            self._contour_weave_dialog = create_contour_dialog(self)
+        self._contour_weave_dialog.show()
+        self._contour_weave_dialog.raise_()
+        self._contour_weave_dialog.activateWindow()
+
+    def _build_ui(self):
+        super()._build_ui()
+        self.part_numbers_checkbox = _V58.QtWidgets.QCheckBox("Show numbers in model")
+        self.part_numbers_checkbox.setSizePolicy(
+            _V58.QtWidgets.QSizePolicy.Maximum, _V58.QtWidgets.QSizePolicy.Fixed
+        )
+        self.part_numbers_checkbox.setChecked(True)
+        self.part_numbers_checkbox.setEnabled(False)
+        self.part_numbers_checkbox.setToolTip(
+            "Match the # column to numbers on the model. The selected part stays marked when other numbers are hidden."
+        )
+        self.part_numbers_checkbox.toggled.connect(self._sync_part_annotations)
+        self.parts_table.parentWidget().layout().insertWidget(0, self.part_numbers_checkbox)
+        self.selected_name_label.setTextFormat(_V58.QtCore.Qt.PlainText)
+        self.selected_name_label.setWordWrap(True)
+        self.selected_name_label.setTextInteractionFlags(_V58.QtCore.Qt.TextSelectableByMouse)
+        self.selected_reference_label = _V58.QtWidgets.QLabel()
+        self.selected_reference_label.setObjectName("muted")
+        selected_layout = self.selected_name_label.parentWidget().layout().itemAt(1).layout()
+        selected_layout.insertWidget(0, self.selected_reference_label)
+        self._sync_part_label_ui()
+
+    def _reload_current(self):
+        result = super()._reload_current()
+        self._sync_part_label_ui()
+        return result
+
+    def _sync_part_label_ui(self):
+        if not hasattr(self, "part_numbers_checkbox"):
+            return
+        self._part_numbers_by_oid = _V58._build_part_number_map(self.model_objects)
+        self.parts_table.setColumnCount(4)
+        self.parts_table.setHeaderLabels(["Part", "Hex", "Pattern", "#"])
+        header = self.parts_table.header()
+        header.setSectionResizeMode(3, _V58.QtWidgets.QHeaderView.ResizeToContents)
+        if header.visualIndex(3) != 0:
+            header.moveSection(header.visualIndex(3), 0)
+        for index in range(self.parts_table.topLevelItemCount()):
+            item = self.parts_table.topLevelItem(index)
+            oid = item.data(0, _V58.QtCore.Qt.UserRole)
+            number = self._part_numbers_by_oid.get(oid, "")
+            item.setText(3, number)
+            item.setTextAlignment(3, _V58.QtCore.Qt.AlignCenter)
+            # Keep the full source name available even when the table elides it.
+            item.setToolTip(0, item.text(0))
+            item.setToolTip(3, f"Part #{number} in the model")
+        self.part_numbers_checkbox.setEnabled(bool(self.model_objects))
+        if self.base_file != self._part_number_source:
+            self._part_number_source = self.base_file
+            blocked = self.part_numbers_checkbox.blockSignals(True)
+            self.part_numbers_checkbox.setChecked(len(self.model_objects) <= 32)
+            self.part_numbers_checkbox.blockSignals(blocked)
+        self._update_selected_part_summary(self._current_selected_oid())
+
+    def _update_selected_part_summary(self, oid):
+        super()._update_selected_part_summary(oid)
+        if hasattr(self, "selected_reference_label"):
+            number = self._part_numbers_by_oid.get(oid)
+            self.selected_reference_label.setText(f"Part #{number}" if number else "")
+            self.selected_reference_label.setVisible(bool(number))
+            self.selected_name_label.setToolTip(self.selected_name_label.text())
+        self._sync_part_annotations()
+
+    def _sync_part_annotations(self, *_args):
+        viewer = self.viewer
+        if (not self.base_file or viewer is None or not hasattr(viewer, "set_part_annotations")
+                or self._preview_dataset_base_file != self.base_file):
+            return
+        numbers = _V58._build_part_number_map(self.model_objects)
+        selected_oid = self._current_selected_oid()
+        actor_numbers = {}
+        selected_names = set()
+        for name in viewer.actors_by_name:
+            oid = self._resolve_picked_oid(name)
+            if oid in numbers:
+                actor_numbers[name] = numbers[oid]
+            if selected_oid is not None and oid == selected_oid:
+                selected_names.add(name)
+        show_numbers = self.part_numbers_checkbox.isChecked() if hasattr(self, "part_numbers_checkbox") else True
+        viewer.set_part_annotations(actor_numbers, selected_names, show_numbers=show_numbers)
 
     def _copy_xy(self, value):
         if value is None:
@@ -1457,7 +1690,9 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
             pass
         self.move_tool_btn = _V58.QtWidgets.QToolButton(text="Move")
         self.move_tool_btn.setCheckable(True)
+        self.move_tool_btn.setToolTip("Move the whole model on the plate. Drag the model or edit Position X/Y below.")
         self.move_tool_btn.clicked.connect(self._activate_move_tool)
+        self.rotate_tool_btn.setToolTip("Rotate the whole model. Drag a colored ring or edit Rotation X/Y/Z below.")
         self.auto_place_btn = _V58.QtWidgets.QToolButton(text="Auto")
         self.auto_place_btn.setToolTip("Scale down if needed, center on the build plate, and drop to Z=0.")
         self.auto_place_btn.clicked.connect(self._auto_place_model)
@@ -1492,7 +1727,96 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
             self._position_viewer_overlays()
         except Exception:
             pass
+        position_row = _V58.QtWidgets.QHBoxLayout()
+        position_row.setSpacing(6)
+        position_row.addWidget(_V58.QtWidgets.QLabel("Position (center)"))
+        self.position_x_spin = _V58.QtWidgets.QDoubleSpinBox()
+        self.position_y_spin = _V58.QtWidgets.QDoubleSpinBox()
+        for axis, spin in (("X", self.position_x_spin), ("Y", self.position_y_spin)):
+            spin.setRange(-1000000.0, 1000000.0)
+            spin.setDecimals(3)
+            spin.setSingleStep(1.0)
+            spin.setSuffix(" mm")
+            spin.setKeyboardTracking(False)
+            spin.setButtonSymbols(_V58.QtWidgets.QAbstractSpinBox.NoButtons)
+            spin.setFixedWidth(100)
+            spin.setAccessibleName(f"Position {axis} in millimeters")
+            spin.setToolTip(f"{axis} coordinate of the whole model's footprint center on the plate, in millimeters.")
+            position_row.addWidget(_V58.QtWidgets.QLabel(axis))
+            position_row.addWidget(spin)
+            spin.valueChanged.connect(self._on_position_value_change)
+        position_row.addWidget(_V58.QtWidgets.QLabel("Base Z: 0 mm"))
+        position_row.addStretch(1)
+        self.viewer_top_overlay.layout().insertLayout(1, position_row)
+        self.tool_hint_label = _V58.QtWidgets.QLabel()
+        self.tool_hint_label.setWordWrap(True)
+        self.tool_hint_label.setObjectName("muted")
+        self.viewer_top_overlay.layout().addWidget(self.tool_hint_label)
+        self._configure_tool_mode_buttons()
         self._refresh_tool_button_states()
+        self._position_viewer_overlays()
+
+    def _configure_tool_mode_buttons(self):
+        self._tool_mode_button_group = _V58.QtWidgets.QButtonGroup(self)
+        self._tool_mode_button_group.setExclusive(True)
+        for button, activate in (
+            (self.cancel_tool_btn, lambda: self._set_viewer_tool_mode("normal")),
+            (self.move_tool_btn, self._activate_move_tool),
+            (self.rotate_tool_btn, self._activate_rotate_gizmo),
+            (self.place_tool_btn, self._activate_place_on_plate),
+        ):
+            # Accessible checkbox actions may emit toggled without clicked.
+            # Use one activation path for both accessibility and pointer input.
+            button.clicked.disconnect()
+            button.setCheckable(True)
+            self._tool_mode_button_group.addButton(button)
+            button.toggled.connect(
+                lambda checked, activate=activate: self._on_tool_mode_toggled(checked, activate)
+            )
+
+    def _on_tool_mode_toggled(self, checked, activate):
+        if not checked:
+            return
+        try:
+            activate()
+        finally:
+            # An activation guard can reject the request (e.g. no model or a
+            # failed preview). Keep the selection faithful to the actual mode.
+            self._refresh_tool_button_states()
+
+    def _on_position_value_change(self, *_args):
+        if self._setting_transform_widgets or not self.base_file or self.large_model_mode:
+            return
+        desired = _V58.np.asarray([self.position_x_spin.value(), self.position_y_spin.value()])
+        plan = self._pending_transform_plan(target_center_xy=desired)
+        self.pending_target_center_xy = self._clamped_target_for_plan(desired, plan)
+        self._update_transform_flags()
+        self._apply_streaming_actor_transform()
+        self._refresh_transform_readout(self._last_transform_plan)
+        self._refresh_plate_warning(self._last_transform_plan)
+        if not _V58.np.allclose(desired, self.pending_target_center_xy, atol=1e-6):
+            self.status_bar.showMessage("Position adjusted to keep the model inside the plate margin.", 5000)
+
+    def _sync_position_fields(self, plan=None):
+        if not hasattr(self, "position_x_spin"):
+            return
+        if not self.base_file:
+            center = (0.0, 0.0)
+        elif self.pending_target_center_xy is not None:
+            center = self.pending_target_center_xy
+        elif plan is not None:
+            center = plan.transformed_bounds.center[:2]
+        elif self.viewer is not None and self.viewer.actors_by_name:
+            bounds = self.viewer._current_model_bounds()
+            center = ((bounds[0] + bounds[1]) * 0.5, (bounds[2] + bounds[3]) * 0.5)
+        else:
+            center = (0.0, 0.0)
+        for spin, value in zip((self.position_x_spin, self.position_y_spin), center):
+            blocked = spin.blockSignals(True)
+            try:
+                spin.setValue(float(value))
+            finally:
+                spin.blockSignals(blocked)
 
     def _tool_mode_label(self, mode: Optional[str] = None) -> str:
         mode = (mode or self.viewer_tool_mode or "normal").lower()
@@ -1517,6 +1841,18 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
                 btn.blockSignals(blocked)
             except Exception:
                 pass
+        if hasattr(self, "tool_hint_label"):
+            hints = {
+                "normal": "View: click a part to select it; drag to orbit the camera. Move and Rotate change the whole model.",
+                "move": "Move: drag the model or enter Position X/Y in mm. The base stays on the plate. Drag empty space to orbit the camera.",
+                "gizmo": "Rotate: drag a colored ring or enter Rotation X/Y/Z in degrees. Drag elsewhere to orbit the camera. Esc returns to View.",
+                "surface": "Place: click a highlighted flat face to rest it on the plate. Esc returns to View.",
+            }
+            self.tool_hint_label.setText(
+                hints.get(mode, hints["normal"])
+                + " Angles and scale are relative to the opened file; saved orientation is retained."
+            )
+            self._position_viewer_overlays()
 
     def _set_viewer_tool_mode(self, mode: str):
         result = super()._set_viewer_tool_mode(mode)
@@ -1534,12 +1870,8 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
 
     def _refresh_transform_readout(self, plan=None):
         super()._refresh_transform_readout(plan)
-        if not self.base_file or self.viewer_tool_mode != "move" or not hasattr(self, "transform_info_label"):
-            return
-        text = self.transform_info_label.text()
-        tip = "drag the model to move; drag empty space to navigate"
-        if tip not in text:
-            self.transform_info_label.setText(f"{text} | {tip}")
+        self._sync_position_fields(plan or self._last_transform_plan)
+        self._position_viewer_overlays()
 
     def _update_transform_ui_state(self):
         super()._update_transform_ui_state()
@@ -1551,6 +1883,10 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
             btn = getattr(self, attr, None)
             if btn is not None:
                 btn.setEnabled(enabled)
+        for attr in ("position_x_spin", "position_y_spin", "rot_x_spin", "rot_y_spin", "rot_z_spin", "scale_spin"):
+            spin = getattr(self, attr, None)
+            if spin is not None:
+                spin.setEnabled(enabled)
         try:
             self.cancel_tool_btn.setEnabled(bool(self.base_file))
         except Exception:
@@ -1597,6 +1933,13 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
                 center_xy=False,
                 target_center_xy=self.pending_target_center_xy if target_center_xy is None else target_center_xy,
             )
+        target = self.pending_target_center_xy if target_center_xy is None else target_center_xy
+        preview_plan = self._plan_from_preview_geometry(self.pending_rotation_matrix, use_scale, target)
+        if preview_plan is not None:
+            return preview_plan
+        if self.streaming_preview_mode or self.large_model_mode:
+            # Do not defeat the streaming memory limit while a scene is loading.
+            return None
         return _V58.compute_transform_plan(
             self.base_file,
             scale=use_scale,
@@ -1604,8 +1947,96 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
             plate_width=_V58.PLATE_WIDTH_MM,
             plate_depth=_V58.PLATE_DEPTH_MM,
             center_xy=False,
-            target_center_xy=self.pending_target_center_xy if target_center_xy is None else target_center_xy,
+            target_center_xy=target,
         )
+
+    def _preview_bounds_after_matrix(self, matrix):
+        if self.viewer is None or self._preview_dataset_base_file != self.base_file:
+            return None
+        minimum = _V58.np.full(3, _V58.np.inf)
+        maximum = _V58.np.full(3, -_V58.np.inf)
+        found = False
+        for actor in self.viewer.actors_by_name.values():
+            dataset = self.viewer._actor_dataset(actor)
+            if dataset is None:
+                continue
+            points = dataset.points
+            # Bound temporary allocations even for a streaming preview. Use real
+            # vertices: rotating an axis-aligned bounding box overestimates an
+            # asymmetric model and can incorrectly lift it above the plate.
+            for start in range(0, len(points), 65536):
+                transformed = _V58.np.asarray(points[start:start + 65536], dtype=_V58.np.float64) @ matrix[:3, :3].T + matrix[:3, 3]
+                if len(transformed):
+                    minimum = _V58.np.minimum(minimum, transformed.min(axis=0))
+                    maximum = _V58.np.maximum(maximum, transformed.max(axis=0))
+                    found = True
+        return Bounds3D(minimum, maximum) if found else None
+
+    def _plan_from_preview_geometry(self, rotation, scale, target_center_xy):
+        if self._preview_dataset_base_file != self.base_file or self.viewer is None:
+            return None
+        inverse_baked = _V58.np.linalg.inv(self._preview_dataset_matrix)
+        if self._preview_original_bounds is None:
+            self._preview_original_bounds = self._preview_bounds_after_matrix(inverse_baked)
+        original = self._preview_original_bounds
+        if original is None:
+            return None
+        pre = _V58.np.eye(4, dtype=_V58.np.float64)
+        pre[:3, :3] = _V58.orthonormalize_rotation(rotation) * float(scale)
+        pre[:3, 3] = -pre[:3, :3] @ original.center
+        bounds = self._preview_bounds_after_matrix(pre @ inverse_baked)
+        if bounds is None:
+            return None
+        target = original.center[:2] if target_center_xy is None else self._copy_xy(target_center_xy)
+        offset = _V58.np.array([target[0] - bounds.center[0], target[1] - bounds.center[1], -bounds.min_corner[2]])
+        pre[:3, 3] += offset
+        return _V58.TransformPlan(pre, original, Bounds3D(bounds.min_corner + offset, bounds.max_corner + offset))
+
+    def _apply_actor_transform(self, rotation):
+        scale = self._current_scale_value()
+        if scale is None:
+            return
+        plan = self._plan_from_preview_geometry(rotation, scale, self.pending_target_center_xy)
+        if plan is None:
+            return
+        # A materialized preview already contains its own global transform.
+        # Replace only the remaining actor transform, never apply it twice.
+        relative = plan.global_matrix @ _V58.np.linalg.inv(self._preview_dataset_matrix)
+        vtk_matrix = self.viewer._vtk_matrix(relative)
+        for actor in self.viewer.actors_by_name.values():
+            actor.SetUserMatrix(vtk_matrix)
+        self._last_transform_plan = plan
+        self.viewer.gizmo_center = plan.transformed_bounds.center.copy()
+        self.viewer.gizmo_radius = max(float(max(plan.transformed_bounds.size)) * 0.72, 5.0)
+        self.viewer._rebuild_selection_outline()
+        if hasattr(self.viewer, "refresh_part_annotations"):
+            self.viewer.refresh_part_annotations()
+        if self.viewer_tool_mode == "gizmo":
+            self.viewer._rebuild_gizmo()
+        self._refresh_plate_warning(plan)
+        self.viewer.plotter.render()
+
+    def _build_or_rebuild_viewer(self):
+        # Invalidate before the inherited builder synchronizes controls. A new
+        # canonical file must never transform actors left over from the old one.
+        self._preview_dataset_base_file = None
+        revision = self.viewer._scene_revision if self.viewer is not None else None
+        super()._build_or_rebuild_viewer()
+        if self.viewer is None or self.viewer._scene_revision == revision or not self.viewer.actors_by_name:
+            return
+        baked = self._preview_file_matrix if self.current_file == self._preview_file_path else None
+        self._preview_dataset_matrix = _V58.np.eye(4, dtype=_V58.np.float64) if baked is None else baked.copy()
+        self._preview_dataset_base_file = self.base_file
+        self._preview_original_bounds = None
+        self._apply_streaming_actor_transform()
+        self._sync_viewer_tool_mode()
+        self._sync_part_label_ui()
+
+    def _viewer_object_center_and_radius(self):
+        if self._preview_dataset_base_file == self.base_file and self._last_transform_plan is not None:
+            bounds = self._last_transform_plan.transformed_bounds
+            return bounds.center.copy(), max(float(max(bounds.size)) * 0.72, 5.0)
+        return super()._viewer_object_center_and_radius()
 
     def _footprint_inside_plate(self, plan) -> bool:
         if plan is None:
@@ -1756,6 +2187,9 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
             metadata_updates=self._build_assignment_metadata_updates() if include_assignments else None,
         )
         _V58._perf_log("transform write", t_write, extra=os.path.basename(output_path))
+        if os.path.abspath(output_path) == os.path.abspath(self._preview_temp_path("transform_preview")):
+            self._preview_file_path = output_path
+            self._preview_file_matrix = plan.global_matrix.copy()
         return plan
 
     def _apply_transform_preview(self, quiet: bool = False) -> bool:
@@ -1773,12 +2207,40 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
                 if not quiet:
                     self._error("Transform", str(exc))
                 return False
+        mode_before = self.viewer_tool_mode
+        camera_state = None
+        try:
+            camera = self.viewer.plotter.camera
+            camera_state = (
+                tuple(camera.GetPosition()), tuple(camera.GetFocalPoint()), tuple(camera.GetViewUp()),
+                camera.GetParallelProjection(), camera.GetParallelScale(), camera.GetViewAngle(),
+            )
+        except (AttributeError, RuntimeError):
+            pass
         ok = super()._apply_transform_preview(quiet=quiet)
         if ok:
             self.applied_target_center_xy = self._copy_xy(self.pending_target_center_xy)
             self._update_transform_flags()
+            if mode_before != self.viewer_tool_mode and not self.large_model_mode:
+                self._set_viewer_tool_mode(mode_before)
             self._refresh_transform_readout(self._last_transform_plan)
             self._refresh_plate_warning(self._last_transform_plan)
+            if camera_state is not None:
+                # Materializing a placement rebuilds actors, but does not open a
+                # new document. Keep the user's view when switching tools.
+                try:
+                    plotter = self.viewer.plotter
+                    camera = plotter.camera
+                    camera.SetPosition(camera_state[0])
+                    camera.SetFocalPoint(camera_state[1])
+                    camera.SetViewUp(camera_state[2])
+                    camera.SetParallelProjection(camera_state[3])
+                    camera.SetParallelScale(camera_state[4])
+                    camera.SetViewAngle(camera_state[5])
+                    plotter.reset_camera_clipping_range()
+                    plotter.render()
+                except (AttributeError, RuntimeError):
+                    pass
         return ok
 
     def _refresh_preview_from_current_file(self, *, force: bool = False):
@@ -1860,6 +2322,7 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
         pending_plan = self._pending_transform_plan()
         if pending_plan is not None:
             self._last_transform_plan = pending_plan
+        self._apply_streaming_actor_transform()
         self._refresh_transform_readout(self._last_transform_plan)
         self._refresh_plate_warning(self._last_transform_plan)
         if self._shared_paint_active():
@@ -1888,8 +2351,14 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
         return result
 
     def _load_canonical_model(self, stamped_path: str):
+        self._part_number_source = None
         self.pending_target_center_xy = None
         self.applied_target_center_xy = None
+        self._preview_dataset_base_file = None
+        self._preview_dataset_matrix = _V58.np.eye(4, dtype=_V58.np.float64)
+        self._preview_file_path = None
+        self._preview_file_matrix = None
+        self._preview_original_bounds = None
         return super()._load_canonical_model(stamped_path)
 
     def _ensure_transform_preview_current(self, quiet: bool = False):

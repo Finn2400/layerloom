@@ -16,6 +16,8 @@ def validate(distributions: Path) -> None:
     with zipfile.ZipFile(wheels[0]) as archive:
         wheel_names = set(archive.namelist())
     runtime = {
+        "layerloom/contour_repair.py", "layerloom/contour_weave.py", "layerloom/contour_gui.py",
+        "layerloom/contour_validation.py", "layerloom/planar_bands.py", "layerloom/planar_materials.py",
         "layerloom/paint_gui.py", "layerloom/paint_main_ui.py", "layerloom/paint_io.py",
         "layerloom/paint_export.py", "layerloom/paint_export_control.py", "layerloom/paint_nearest.py",
         "layerloom/paint_workspace.py", "layerloom/paint_workspace_model.py",
@@ -56,6 +58,9 @@ def validate(distributions: Path) -> None:
     source_required = {
         ".python-version", "pyproject.toml", "uv.lock", "README.md", "START_HERE.html", "LICENSE",
         "Launch LayerLoom.bat", "Launch LayerLoom.command", "Launch LayerLoom.sh",
+        "experiments/planar_bands/results/controlled_benchmark.json",
+        "tests/fixtures/contour_single_part_thin_hole.wkb", "tests/contour-compat-constraints.txt",
+        "docs/benchmarks/layer-contour/pam/metrics.json",
         "scripts/bootstrap.sh", "scripts/bootstrap.ps1", "scripts/runtime-pins.txt",
         "docs/install.md", "docs/tutorial.md", "docs/mac_first_open.md",
         "docs/images/mac-first-open.svg",
@@ -72,7 +77,7 @@ def validate(distributions: Path) -> None:
         "scripts/smoke_source_archive.py",
         "packaging/macos/bundle_config.py", "packaging/macos/smoke_gui.py",
     }
-    for directory in ("tests", "src/layerloom/paint_tests"):
+    for directory in ("tests", "src/layerloom/paint_tests", "experiments/planar_bands"):
         source_required.update(str(path.relative_to(source_root)).replace("\\", "/")
                                for path in (source_root / directory).glob("*.py"))
     source_required.update("src/" + name for name in runtime)

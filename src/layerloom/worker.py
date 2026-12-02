@@ -6,6 +6,7 @@ import argparse
 import importlib
 import importlib.metadata
 import json
+import os
 import platform
 import sys
 import traceback
@@ -38,11 +39,15 @@ def runtime_diagnostics():
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="layerloom-worker")
+    if os.name == "posix":
+        parser.add_argument("--new-session", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--capabilities", action="store_true", help="Print optional worker capabilities as JSON")
     parser.add_argument("--diagnostics", action="store_true", help="Report worker runtime and check native lib3mf")
     parser.add_argument("task", nargs="?", choices=tuple(WORKER_MODULES))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    if getattr(args, "new_session", False):
+        os.setsid()
     if args.diagnostics:
         if args.task is not None or args.capabilities:
             parser.error("--diagnostics cannot be combined with other operations")

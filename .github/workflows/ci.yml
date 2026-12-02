@@ -50,6 +50,17 @@ jobs:
         run: uv run --no-sync layerloom-doctor
       - name: Run tests, including bootstrap recovery and worker processes
         run: uv run --no-sync pytest tests src/layerloom/paint_tests
+      - name: Contour repair CLI smoke test
+        run: |
+          uv run --no-sync python -m layerloom.contour_repair examples/tutorial_cmy_cubes.3mf "contour smoke output.3mf" --layer-height 0.20
+          uv run --no-sync python -c "import json; from pathlib import Path; r=json.loads(Path('contour smoke output.report.json').read_text(encoding='utf-8')); assert r['status']=='ok' and r['exported_bands']>0"
+
+      - name: Full Benchy reconstruction and export validation
+        if: runner.os != 'macOS'
+        run: |
+          uv run --no-sync python -m layerloom.contour_repair examples/tutorial_cmy_benchy_cutup.3mf benchy_ci.3mf --layer-height 0.20
+          uv run --no-sync python -c "import json; from pathlib import Path; r=json.loads(Path('benchy_ci.report.json').read_text(encoding='utf-8')); assert r['status']=='ok' and r['errors']==[]; assert r['exported_bands']==349 and len(r['layers'])==182; assert {m['token'] for layer in r['layers'] for m in layer['materials']}==set('cmy')"
+
       - name: Build source and wheel distributions
         run: |
           uv run --no-sync python -m build
@@ -122,6 +133,7 @@ jobs:
     timeout-minutes: 20
     env:
       LAYERLOOM_GUI_TESTS: "1"
+      LAYERLOOM_GUI_INTEGRATION: "1"
       LAYERLOOM_RUN_DESKTOP_INTEGRATION: "1"
       QT_API: pyqt5
       QT_QPA_PLATFORM: xcb
@@ -200,6 +212,7 @@ jobs:
           python -u -m pytest \
             src/layerloom/paint_tests/test_paint_gui.py \
             src/layerloom/paint_tests/test_main_paint.py \
+            tests/test_gui_workflow.py \
             tests/test_desktop_ui.py \
             tests/test_file_dialogs.py \
             tests/test_viewport_presentation.py \
@@ -225,6 +238,7 @@ jobs:
     timeout-minutes: 30
     env:
       LAYERLOOM_GUI_TESTS: "1"
+      LAYERLOOM_GUI_INTEGRATION: "1"
       LAYERLOOM_RUN_DESKTOP_INTEGRATION: "1"
       QT_API: pyqt5
       MPLBACKEND: Agg
@@ -247,6 +261,7 @@ jobs:
           uv run --no-sync python -u -m pytest -vv -s -o faulthandler_timeout=120
           src/layerloom/paint_tests/test_paint_gui.py
           src/layerloom/paint_tests/test_main_paint.py
+          tests/test_gui_workflow.py
           tests/test_desktop_ui.py
           tests/test_file_dialogs.py
           tests/test_viewport_presentation.py
@@ -259,3 +274,43 @@ jobs:
           name: paint-gui-windows-results
           path: paint-gui-windows-results.xml
           if-no-files-found: ignore
+
+  contour-compat:
+    name: Contour / ${{ matrix.os }} / Shapely 2.0 + NumPy 1.x
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+
+      - name: Install supported older numerical dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -c tests/contour-compat-constraints.txt -e . "pytest>=8"
+
+      - name: Diagnose core install
+        run: |
+          python -m pip check
+          layerloom-doctor --skip-gui
+
+      - name: Run tests with Earcut fallback
+        run: >-
+          python -m pytest tests/test_planar_bands.py tests/test_planar_extrusion.py
+          tests/test_planar_materials.py tests/test_planar_portability.py tests/test_planar_gcode_probe.py
+          tests/test_contour_repair_cli.py tests/test_contour_file_safety.py tests/test_contour_optimization.py
+          tests/test_cap_fan_optimization.py tests/test_profile_optimization.py
+
+      - name: Contour repair CLI smoke test
+        run: |
+          python -m layerloom.contour_repair examples/tutorial_cmy_cubes.3mf "contour smoke output.3mf" --layer-height 0.20
+          python -c "import json; from pathlib import Path; r=json.loads(Path('contour smoke output.report.json').read_text(encoding='utf-8')); assert r['status']=='ok' and r['exported_bands']>0"
