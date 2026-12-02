@@ -72,7 +72,9 @@ def test_cancel_worker(app,monkeypatch,tmp_path):
     dialog.start()
     wait_until(app,lambda:dialog.process.state()==QtCore.QProcess.Running)
     dialog.cancel()
-    wait_until(app,lambda:dialog.run_button.isEnabled())
+    # A Windows console worker can ignore terminate(). Allow the five-second
+    # grace timer to kill it and Qt to deliver the finished signal.
+    wait_until(app, lambda: dialog.run_button.isEnabled(), seconds=15)
     assert dialog.cancelled and 'cancelled' in dialog.status.text().lower()
     assert dialog.progress.value()==0
     dialog.close();dialog.deleteLater();app.processEvents()
