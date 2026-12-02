@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
+from contextlib import contextmanager
 import json
 import logging
 from pathlib import Path
@@ -83,6 +84,44 @@ class _ViewportActivity:
                 'pending_camera_change_age_ms': age(self.pending_camera)}
 
 
+@contextmanager
+def _viewport_context(plotter):
+    """Bind the Qt framebuffer and restore the caller's context after GL work."""
+    if not isinstance(plotter, QtWidgets.QOpenGLWidget):
+        yield True
+        return
+    if not plotter.isValid():
+        yield False
+        return
+    previous = QtGui.QOpenGLContext.currentContext()
+    surface = previous.surface() if previous is not None else None
+    plotter.makeCurrent()
+    try:
+        yield QtGui.QOpenGLContext.currentContext() == plotter.context()
+    finally:
+        if previous is not None and surface is not None:
+            previous.makeCurrent(surface)
+        else:
+            plotter.doneCurrent()
+
+
+def _viewport_graphics(plotter):
+    if not plotter.isVisible():
+        return ["Not queried while hidden"]
+    rw = plotter.ren_win
+    if rw.GetNeverRendered() or not rw.GetInitialized():
+        return ["OpenGL renderer not yet initialized"]
+    with _viewport_context(plotter) as bound:
+        if not bound:
+            return ["OpenGL renderer context unavailable"]
+        if not isinstance(plotter, QtWidgets.QOpenGLWidget):
+            rw.MakeCurrent()
+        if not rw.IsCurrent():
+            return ["OpenGL renderer context unavailable"]
+        return [line.strip() for line in rw.ReportCapabilities().splitlines()
+                if line.startswith(('OpenGL vendor', 'OpenGL renderer', 'OpenGL version'))]
+
+
 def _environment(window):
     result = {"installation": diagnostic_text().replace(str(Path.home()), "<home>"),
               "viewports": {}}
@@ -106,8 +145,7 @@ def _environment(window):
             "multisamples": rw.GetMultiSamples(),
             "supersampling": getattr(plotter.renderer._render_passes, '_ssaa_pass', None) is not None,
             "auto_render_interval_ms": plotter.render_timer.interval() if plotter.render_timer.isActive() else None,
-            "graphics": [line.strip() for line in rw.ReportCapabilities().splitlines()
-                         if line.startswith(('OpenGL vendor', 'OpenGL renderer', 'OpenGL version'))] if plotter.isVisible() else ["Not queried while hidden"],
+            "graphics": _viewport_graphics(plotter),
         }
     return result
 
@@ -595,10 +633,7 @@ class PerformanceDialog(QtWidgets.QDialog):
         for plotter, samples, fxaa, ssaa in self._original_quality:
             # Render passes own GL resources. The other workspace may have
             # left a different Qt context current, or may never have been shown.
-            qt_gl = isinstance(plotter, QtWidgets.QOpenGLWidget) and plotter.isValid()
-            if qt_gl:
-                plotter.makeCurrent()
-            try:
+            with _viewport_context(plotter):
                 plotter.disable_anti_aliasing()
                 if not reduced:
                     plotter.ren_win.SetMultiSamples(samples)
@@ -606,9 +641,6 @@ class PerformanceDialog(QtWidgets.QDialog):
                         plotter.enable_anti_aliasing('ssaa')
                     elif fxaa:
                         plotter.enable_anti_aliasing('fxaa')
-            finally:
-                if qt_gl:
-                    plotter.doneCurrent()
             if plotter.isVisible():
                 if isinstance(plotter, QtWidgets.QOpenGLWidget):
                     # Let Qt bind this widget's framebuffer in paintGL.

@@ -245,8 +245,30 @@ def test_example_preserves_mode_source_and_shared_paint_recipes(desktop, applica
     for original, reopened in zip(document.meshes, saved.meshes):
         np.testing.assert_array_equal(original.source_rgba, reopened.source_rgba)
     active_plotter = editor.plotter if initial_paint else window.viewer.plotter
-    pixels = active_plotter.screenshot(return_img=True)
-    assert pixels is not None and pixels.std() > 10
+    def capture_viewport():
+        active_plotter.render()
+        application.processEvents()
+        if isinstance(active_plotter, QtWidgets.QOpenGLWidget):
+            frame = active_plotter.grabFramebuffer().convertToFormat(QtGui.QImage.Format_RGB888)
+            assert not frame.isNull()
+            rows = np.frombuffer(frame.constBits().asstring(frame.byteCount()), dtype=np.uint8)
+            rgb = rows.reshape(frame.height(), frame.bytesPerLine())[:, :frame.width() * 3]
+            return rgb.reshape(frame.height(), frame.width(), 3).copy()
+        return np.asarray(active_plotter.screenshot(return_img=True)).copy()
+
+    # Compare the model to its own hidden control. The background and plate
+    # decorations can vary with the graphics driver and do not prove a mesh rendered.
+    actors = list(editor._actors.values() if initial_paint else window.viewer.actors_by_name.values())
+    visible = capture_viewport()
+    try:
+        for actor in actors:
+            actor.SetVisibility(False)
+        hidden = capture_viewport()
+    finally:
+        for actor in actors:
+            actor.SetVisibility(True)
+        active_plotter.render()
+    assert np.count_nonzero(np.any(visible != hidden, axis=2)) > 500
     assert not controller.paint_welcome.isVisible()
     assert not window.viewer_empty_hint.isVisible()
     _click_paint_mode(window, not initial_paint)
