@@ -4,9 +4,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
-import sys
 
 from layerloom.contour_options import ContourOptions
+from layerloom.runtime import worker_command
 from layerloom.tokens import ALL_TOKENS
 
 
@@ -20,7 +20,7 @@ def contour_command(input_path: str, output_path: str, *, step: float,
         raise ValueError("Prepared input and output must both use .3mf")
     if first_layer_color not in {"auto", "off", *ALL_TOKENS}:
         raise ValueError("Unknown first-layer filament")
-    args = ["-m", "layerloom.weave", "-i", str(input_path), "-o", str(output_path),
+    args = ["-i", str(input_path), "-o", str(output_path),
             "--weave-mode", "layer-contour", "--step", str(step),
             "--xy-tolerance-mm", str(options.xy_tolerance_mm),
             "--memory-budget-mib", str(options.memory_budget_mib),
@@ -29,7 +29,7 @@ def contour_command(input_path: str, output_path: str, *, step: float,
         args += ["--first-layer-height", str(options.first_layer_height)]
     if options.scratch_dir:
         args += ["--scratch-dir", options.scratch_dir]
-    return args
+    return worker_command("weave", args)
 
 
 def create_contour_dialog(parent=None):
@@ -158,7 +158,7 @@ def create_contour_dialog(parent=None):
             self.process.readyReadStandardOutput.connect(self.drain_output)
             self.process.finished.connect(self.finished)
             self.process.errorOccurred.connect(self.process_error)
-            self.process.start(sys.executable, args)
+            self.process.start(args[0], args[1:])
 
         def drain_output(self):
             if self.process is None:return

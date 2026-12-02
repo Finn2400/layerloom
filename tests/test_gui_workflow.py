@@ -370,7 +370,7 @@ def _run_workflow(artifact_dir):
             step("tool modes, layer height, rotation, scaling, and center controls work")
 
             save_path = artifact_dir / "Benchý transformed and labeled.3mf"
-            with patch.object(QtWidgets.QFileDialog, "getSaveFileName", return_value=(str(save_path), "3MF")):
+            with patch.object(gui._V58.file_dialogs, "get_save_file_name", return_value=(str(save_path), "3MF")):
                 action(window, "Save Labeled 3MF")
             assert save_path.is_file()
             assert save_path.name in window.windowTitle()
@@ -396,7 +396,7 @@ def _run_workflow(artifact_dir):
             assert metadata["source_hex"].lower() == color.lower()
             step("saved Unicode-path 3MF retains all geometry, intended transform, and color recipe")
 
-            with patch.object(QtWidgets.QFileDialog, "getOpenFileName", return_value=(str(save_path), "3MF")):
+            with patch.object(gui._V58.file_dialogs, "get_open_file_name", return_value=(str(save_path), "3MF")):
                 action(window, "Open 3MF")
             assert window.parts_table.topLevelItemCount() == 8
             assert window.assignments[oid]["token"] == token
@@ -409,18 +409,18 @@ def _run_workflow(artifact_dir):
 
             old_file = window.base_file
             old_assignments = copy.deepcopy(window.assignments)
-            with patch.object(QtWidgets.QFileDialog, "getOpenFileName", return_value=("", "")):
+            with patch.object(gui._V58.file_dialogs, "get_open_file_name", return_value=("", "")):
                 action(window, "Open 3MF")
-            with patch.object(QtWidgets.QFileDialog, "getSaveFileName", return_value=("", "")):
+            with patch.object(gui._V58.file_dialogs, "get_save_file_name", return_value=("", "")):
                 action(window, "Save Labeled 3MF")
-            with patch.object(QtWidgets.QFileDialog, "getExistingDirectory", return_value=""):
+            with patch.object(gui._V58.file_dialogs, "get_existing_directory", return_value=""):
                 action(window, "Weave")
             assert window.base_file == old_file and window.assignments == old_assignments
             step("cancel open, save, and weave dialogs preserves loaded model")
 
             cubes = find_example_file("tutorial_cmy_cubes.3mf")
             assert cubes is not None
-            with patch.object(QtWidgets.QFileDialog, "getOpenFileName", return_value=(str(cubes), "3MF")):
+            with patch.object(gui._V58.file_dialogs, "get_open_file_name", return_value=(str(cubes), "3MF")):
                 action(window, "Open 3MF")
             cube_parts = read_parts([window.base_file])
             assert [window.parts_table.topLevelItem(index).text(0) for index in range(4)] == [
@@ -434,7 +434,7 @@ def _run_workflow(artifact_dir):
             heartbeat_timer = QtCore.QTimer()
             heartbeat_timer.setInterval(20)
             heartbeat_timer.timeout.connect(lambda: heartbeats.append(True))
-            with patch.object(QtWidgets.QFileDialog, "getExistingDirectory", return_value=str(output_dir)):
+            with patch.object(gui._V58.file_dialogs, "get_existing_directory", return_value=str(output_dir)):
                 heartbeat_timer.start()
                 try:
                     # Check while the actual action is in progress, before pump()
@@ -479,7 +479,7 @@ def _run_workflow(artifact_dir):
             old_count = window.parts_table.topLevelItemCount()
             invalid_path = artifact_dir / "invalid model.3mf"
             invalid_path.write_text("This is not a 3MF archive.\n", encoding="utf-8")
-            with patch.object(QtWidgets.QFileDialog, "getOpenFileName", return_value=(str(invalid_path), "3MF")):
+            with patch.object(gui._V58.file_dialogs, "get_open_file_name", return_value=(str(invalid_path), "3MF")):
                 action(window, "Open 3MF")
             assert errors, "Invalid model should produce a user-facing error"
             report["invalid_input_error"] = errors.pop()
@@ -516,7 +516,10 @@ def _run_workflow(artifact_dir):
             app.exit(exit_status[0])
 
     QtCore.QTimer.singleShot(0, workflow)
-    gui.main()
+    # Exercise the production Arrange controls used for individually labeled regions.
+    # Shared Paint documents have their own native end-to-end tests.
+    with patch.object(gui.PaintWorkspaceHostMixin, "_install_paint_workspace", lambda self: None):
+        gui.main()
     return exit_status[0]
 
 

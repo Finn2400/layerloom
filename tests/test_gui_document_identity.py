@@ -51,6 +51,7 @@ def document_window(tmp_path):
             self.errors = []
             self.toolbar_status_label = SimpleNamespace(setText=lambda text: setattr(self, "summary", text))
             self.status_bar = SimpleNamespace(showMessage=lambda *args: None)
+            self.first_layer_color_combo = SimpleNamespace(currentData=lambda: "auto")
             self.layer_height_spin = SimpleNamespace(value=lambda: 0.2)
 
         def _load_canonical_model(self, path):
@@ -111,7 +112,7 @@ def test_example_save_reopen_retains_part_names_and_user_filename(document_windo
     window.assignments["1"] = {"token": "y", "hex": "#ffdf00"}
     # A real user filename that resembles an internal prefix must stay intact.
     saved = tmp_path / "preview_id_Benchý chosen name.3mf"
-    monkeypatch.setattr(base.QtWidgets.QFileDialog, "getSaveFileName", lambda *a: (str(saved), "3MF"))
+    monkeypatch.setattr(base.file_dialogs, "get_save_file_name", lambda *a: (str(saved), "3MF"))
     window._on_save()
     assert not window.errors
     assert saved.is_file()
@@ -123,7 +124,7 @@ def test_example_save_reopen_retains_part_names_and_user_filename(document_windo
         np.testing.assert_array_equal(result.faces, original.faces)
         np.testing.assert_allclose(result.vertices, original.vertices, atol=1e-6, rtol=0)
 
-    monkeypatch.setattr(base.QtWidgets.QFileDialog, "getOpenFileName", lambda *a: (str(saved), "3MF"))
+    monkeypatch.setattr(base.file_dialogs, "get_open_file_name", lambda *a: (str(saved), "3MF"))
     window._on_open()
     assert not window.errors
     assert window.display_names == names
@@ -139,14 +140,14 @@ def test_failed_or_canceled_io_keeps_document_identity(document_window, tmp_path
     window._on_load_example()
     original = (window.document_path, window.base_file, window.title, dict(window.display_names))
 
-    for handler, dialog in ((window._on_open, "getOpenFileName"), (window._on_save, "getSaveFileName")):
-        monkeypatch.setattr(base.QtWidgets.QFileDialog, dialog, lambda *a: ("", ""))
+    for handler, dialog in ((window._on_open, "get_open_file_name"), (window._on_save, "get_save_file_name")):
+        monkeypatch.setattr(base.file_dialogs, dialog, lambda *a: ("", ""))
         handler()
         assert (window.document_path, window.base_file, window.title, window.display_names) == original
 
     invalid = tmp_path / "invalid.3mf"
     invalid.write_bytes(b"not a 3MF")
-    monkeypatch.setattr(base.QtWidgets.QFileDialog, "getOpenFileName", lambda *a: (str(invalid), "3MF"))
+    monkeypatch.setattr(base.file_dialogs, "get_open_file_name", lambda *a: (str(invalid), "3MF"))
     window._on_open()
     assert len(window.errors) == 1
     assert (window.document_path, window.base_file, window.title, window.display_names) == original
@@ -155,7 +156,7 @@ def test_failed_or_canceled_io_keeps_document_identity(document_window, tmp_path
         raise OSError("test write failure")
 
     monkeypatch.setattr(window, "_materialize_current_model", fail_save)
-    monkeypatch.setattr(base.QtWidgets.QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "failed.3mf"), "3MF"))
+    monkeypatch.setattr(base.file_dialogs, "get_save_file_name", lambda *a: (str(tmp_path / "failed.3mf"), "3MF"))
     window._on_save()
     assert len(window.errors) == 2
     assert (window.document_path, window.base_file, window.title, window.display_names) == original
@@ -208,10 +209,10 @@ def test_weave_uses_chosen_filename_and_changes_identity_only_on_success(documen
     window._refresh_status_summary()
     original = (window.document_path, window.base_file, window.title)
     expected = tmp_path / "My Benchý_woven.3mf"
-    monkeypatch.setattr(base.QtWidgets.QFileDialog, "getExistingDirectory", lambda *a: str(tmp_path))
+    monkeypatch.setattr(base.file_dialogs, "get_existing_directory", lambda *a: str(tmp_path))
     destinations = []
 
-    def cancel_weave(input_path, *, step, output_path):
+    def cancel_weave(input_path, *, step, output_path, first_layer_color):
         destinations.append(output_path)
         return None
 
@@ -220,7 +221,7 @@ def test_weave_uses_chosen_filename_and_changes_identity_only_on_success(documen
     assert destinations == [str(expected)]
     assert (window.document_path, window.base_file, window.title) == original
 
-    def produce_output(input_path, *, step, output_path):
+    def produce_output(input_path, *, step, output_path, first_layer_color):
         # Only the subprocess is replaced; output naming, success handling,
         # stamping, and the resulting document path are production methods.
         shutil.copyfile(input_path, output_path)

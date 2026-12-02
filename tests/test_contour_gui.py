@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 
+import sys
 import time
 from pathlib import Path
 
@@ -41,7 +42,7 @@ def test_worker_success_and_bounded_log(app,monkeypatch,tmp_path):
     from layerloom import contour_gui
     dialog,output=configured_dialog(tmp_path)
     script=f"from pathlib import Path; Path({str(output)!r}).write_bytes(b'fixture'); print('layer 1/1'); [print(i) for i in range(650)]"
-    monkeypatch.setattr(contour_gui,'contour_command',lambda *a,**k:['-c',script])
+    monkeypatch.setattr(contour_gui,'contour_command',lambda *a,**k:[sys.executable,'-c',script])
     dialog.start()
     wait_until(app,lambda:dialog.run_button.isEnabled())
     assert dialog.progress.value()==100
@@ -54,7 +55,7 @@ def test_worker_success_and_bounded_log(app,monkeypatch,tmp_path):
 def test_exit_zero_without_output_not_success(app,monkeypatch,tmp_path):
     from layerloom import contour_gui
     dialog,_=configured_dialog(tmp_path)
-    monkeypatch.setattr(contour_gui,'contour_command',lambda *a,**k:['-c',"print('nothing written')"])
+    monkeypatch.setattr(contour_gui,'contour_command',lambda *a,**k:[sys.executable,'-c',"print('nothing written')"])
     dialog.start()
     wait_until(app,lambda:dialog.run_button.isEnabled())
     assert dialog.progress.value()==0
@@ -65,7 +66,7 @@ def test_exit_zero_without_output_not_success(app,monkeypatch,tmp_path):
 def test_cancel_worker(app,monkeypatch,tmp_path):
     from layerloom import contour_gui
     dialog,_=configured_dialog(tmp_path)
-    monkeypatch.setattr(contour_gui,'contour_command',lambda *a,**k:['-c','import time; time.sleep(30)'])
+    monkeypatch.setattr(contour_gui,'contour_command',lambda *a,**k:[sys.executable,'-c','import time; time.sleep(30)'])
     dialog.start()
     wait_until(app,lambda:dialog.process.state()==QtCore.QProcess.Running)
     dialog.cancel()

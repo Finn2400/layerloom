@@ -5334,7 +5334,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         source_name = os.path.basename(getattr(self, "document_path", None) or self.base_file)
         stem = os.path.splitext(source_name)[0]
         suggested_name = f"{stem}_labeled.3mf" if not stem.endswith("_labeled") else f"{stem}.3mf"
-        out, _ = file_dialogs.get_save_file_name(self, "Save Labeled 3MF", suggested_name, "3MF files (*.3mf)")
+        out, _ = file_dialogs.get_save_file_name(self, "Save Labeled 3MF", str(file_dialogs.default_output_directory() / suggested_name), "3MF files (*.3mf)")
         if not out:
             return
         try:
@@ -5388,7 +5388,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
                     if proc.stderr:
                         _log("DEBUG", "[weave stderr]\n" + proc.stderr)
                     if proc.returncode != 0:
-                        self._error("Weave Error", proc.stderr or proc.stdout or "Weave failed.")
+                        self._error("Weave Error", worker_failure_message("Weave", proc))
                         return None
                     if not os.path.isfile(staged_path):
                         self._error("Weave", "Weave completed, but its output file was not found. Previous output was kept.")
