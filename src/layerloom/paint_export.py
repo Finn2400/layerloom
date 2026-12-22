@@ -157,6 +157,49 @@ def _as_manifold(mesh: trimesh.Trimesh, label: str) -> mf.Manifold:
     return solid
 
 
+def _local_source_solid(mesh, label, defects, control):
+    """Retry a precision-only edge collapse without changing the paint surface."""
+    error = f"{label}: source fails float32 geometry checks: {defects}"
+    if not defects["zero_area_triangles"] or defects["duplicate_faces"]:
+        raise ValueError(error)
+
+    # Keep Z (layer phase) unchanged. Validate exactly the coordinates fed
+    # to Manifold, then restore XY before combining or slicing any solids.
+    origin = mesh.bounds.mean(axis=0)
+    origin[2] = 0
+    vertices = np.asarray(mesh.vertices)
+    local = trimesh.Trimesh((vertices - origin).astype(np.float32), mesh.faces, process=False)
+
+    # Require an actual edge collision in world float32. Reject any original
+    # zero-area face or flipped local face, even if indexed topology is valid.
+    collapsed = False
+    for start in range(0, len(mesh.faces), 65536):
+        if control is not None:
+            control.checkpoint()
+        faces = mesh.faces[start:start + 65536]
+        a, b, c = vertices[faces.T]
+        original = np.cross(b - a, c - a)
+        if not collapsed:
+            x, y, z = (v.astype(np.float32) for v in (a, b, c))
+            collapsed = any(np.any(np.all(u == v, axis=1)) for u, v in ((x, y), (y, z), (z, x)))
+        a, b, c = np.asarray(local.vertices)[faces.T]
+        rounded = np.cross(b - a, c - a)
+        if not np.all(np.einsum("ij,ij->i", original, rounded) > 0):
+            raise ValueError(error)
+    if not collapsed:
+        raise ValueError(error)
+
+    local_defects = mesh_defects(local)
+    if control is not None:
+        control.checkpoint()
+    if any(local_defects.values()):
+        raise ValueError(f"{error}; local float32 checks: {local_defects}")
+    solid = _as_manifold(local, label).translate(origin)
+    if solid.status() != mf.Error.NoError or solid.num_tri() != len(mesh.faces):
+        raise ValueError(f"{error}; local conversion did not retain the source triangles")
+    return solid, origin
+
+
 def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]], *,
                      component_details: list | None = None, control: ExportControl | None = None):
     surfaces, solids, recipes = [], [], []
@@ -200,10 +243,15 @@ def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]]
         defects = mesh_defects(mesh)
         if control is not None:
             control.checkpoint()
+        conversion = {}
         if any(defects.values()):
-            raise ValueError(f"{label}: source fails float32 geometry checks: {defects}")
+            solid, origin = _local_source_solid(mesh, label, defects, control)
+            conversion = {"local_float32_origin_mm": origin.tolist(),
+                          "world_float32_defects": defects}
+        else:
+            solid = _as_manifold(mesh, label)
         surfaces.append(mesh)
-        solids.append(_as_manifold(mesh, label))
+        solids.append(solid)
         for start in range(0, len(rgba), 65536):
             if control is not None:
                 control.checkpoint()
@@ -229,7 +277,7 @@ def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]]
                     "component": component_index, "mesh": part,
                     "signed_volume_mm3": signed_volume,
                     "recipes": sorted({str(assignments[_hex(rgb)]["token"]) for rgb in rgba[face_ids]})})
-        source_rows.append({"key": str(item.key), "name": label,
+        source_rows.append({**conversion, "key": str(item.key), "name": label,
                             "triangles": int(len(mesh.faces)),
                             "components": len(groups),
                             "positive_components": sum(row["signed_volume_mm3"] > 0 for row in shell_rows),
