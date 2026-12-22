@@ -214,10 +214,31 @@ def _vendor_settings(z: zipfile.ZipFile) -> tuple[list[np.ndarray], dict]:
                 info["parts"][part.get("id")] = pinfo
             for volume in obj.findall("volume"):
                 vinfo = {m.get("key"): m.get("value", "") for m in volume.findall("metadata") if m.get("key")}
-                if "firstid" in volume.attrib and "lastid" in volume.attrib:
-                    info["ranges"].append((int(volume.get("firstid")), int(volume.get("lastid")), vinfo))
+                if "firstid" not in volume.attrib or "lastid" not in volume.attrib:
+                    raise ValueError("Missing 3MF volume triangle range")
+                info["ranges"].append((int(volume.get("firstid")), int(volume.get("lastid")), vinfo))
             settings[obj.get("id")] = info
     return palette, settings
+
+
+def _volume_ranges(ranges, triangle_count, warnings):
+    """Prusa stores inclusive triangle indices in the original, unsplit mesh."""
+    if not ranges:
+        return [(0, triangle_count - 1, {})]
+    printable = []
+    start = 0
+    for first, last, info in sorted(ranges, key=lambda row: row[0]):
+        if first != start or last < first or last >= triangle_count:
+            raise ValueError("Invalid 3MF volume triangle ranges: expected a complete, non-overlapping partition")
+        start = last + 1
+        kind = info.get("volume_type", "ModelPart")
+        if kind not in ("ModelPart", "model_part", "normal_part") or info.get("modifier", "").lower() in ("1", "true"):
+            _warn(warnings, f"Excluded slicer modifier/support or unsupported volume {info.get('name', first)} ({kind}).")
+            continue
+        printable.append((first, last, info))
+    if start != triangle_count:
+        raise ValueError("Incomplete 3MF volume triangle ranges")
+    return printable
 
 
 def _split_children(face: tuple[int, int, int], splits: int, special: int, midpoint) -> list[tuple[int, int, int]]:
@@ -306,6 +327,7 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
     warnings: list[str] = []
     meshes = []
     statistics = {"paint_annotations": 0, "paint_split_annotations": 0}
+    source_volumes = {}
     source_object_names: dict[str, str] = {}
     with zipfile.ZipFile(path) as z:
         palette, settings = _vendor_settings(z)
@@ -441,45 +463,63 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
                 if _tag(md) == "metadata" and (md.get("name") or "").split(":")[-1] == "source_hex" and md.text:
                     base = _hex_rgba(md.text)
             base = slot_color(config.get("extruder"), base)
-            faces, colors = [], []
             ranges = own.get("ranges", [])
             object_pid, object_pi = obj.get("pid"), int(obj.get("pindex", "0"))
-            for ti, tri in enumerate(ts):
-                face = tuple(int(tri.get(k)) for k in ("v1", "v2", "v3"))
-                if min(face) < 0 or max(face) >= len(vs):
-                    raise ValueError("3MF triangle references an invalid vertex")
-                default = base
-                for first, last, info in ranges:
-                    if first <= ti <= last:
-                        default = slot_color(info.get("extruder"), default)
-                        break
-                p1 = int(tri.get("p1", str(object_pi)))
-                indices = [p1, int(tri.get("p2", str(p1))), int(tri.get("p3", str(p1)))]
-                default = property_color(member, resources, tri.get("pid", object_pid), indices, default)
-                annotation = next((value for key, value in tri.attrib.items() if key.rsplit("}", 1)[-1] in ("paint_color", "mmu_segmentation") and value), "")
-                if annotation:
-                    statistics["paint_annotations"] += 1
-                    leaves = decode_paint_annotation(annotation, face, midpoint)
-                    statistics["paint_split_annotations"] += int(len(leaves) > 1)
-                else:
-                    leaves = [(face, 0)]
-                for leaf, state in leaves:
-                    faces.append(leaf)
-                    colors.append(slot_color(state, default))
+            groups = []
+            for first, last, info in _volume_ranges(ranges, len(ts), warnings):
+                volume_base = slot_color(info.get("extruder"), base)
+                faces, colors = [], []
+                groups.append((first, last, info, faces, colors))
+                for ti in range(first, last + 1):
+                    tri = ts[ti]
+                    face = tuple(int(tri.get(k)) for k in ("v1", "v2", "v3"))
+                    if min(face) < 0 or max(face) >= len(vs):
+                        raise ValueError("3MF triangle references an invalid vertex")
+                    p1 = int(tri.get("p1", str(object_pi)))
+                    indices = [p1, int(tri.get("p2", str(p1))), int(tri.get("p3", str(p1)))]
+                    default = property_color(member, resources, tri.get("pid", object_pid), indices, volume_base)
+                    annotation = next((value for key, value in tri.attrib.items() if key.rsplit("}", 1)[-1] in ("paint_color", "mmu_segmentation") and value), "")
+                    if annotation:
+                        statistics["paint_annotations"] += 1
+                        leaves = decode_paint_annotation(annotation, face, midpoint)
+                        statistics["paint_split_annotations"] += int(len(leaves) > 1)
+                    else:
+                        leaves = [(face, 0)]
+                    for leaf, state in leaves:
+                        faces.append(leaf)
+                        colors.append(slot_color(state, default))
             if midpoints:
                 _load_stage(stage, f"Preparing painted triangle boundaries for part {len(meshes) + 1}…")
-                faces, colors = _conform_faces(faces, colors, midpoints)
-            v = np.asarray(vertices)
-            v = v @ world[:3, :3].T + world[:3, 3]
-            f = np.asarray(faces, dtype=np.int64)
-            if np.linalg.det(world[:3, :3]) < 0:
-                f = f[:, ::-1]
-            name = config.get("name") or obj.get("name") or f"Object {oid}"
-            key = f"mesh-{len(meshes):06d}"
-            # Vendor display names can hide LayerLoom's original recipe tags.
-            # Preserve provenance without changing imported names or colors.
-            source_object_names[key] = obj.get("name", "")
-            meshes.append(PaintMesh(key, name, v, f, np.asarray(colors, dtype=np.uint8)))
+            # Volume matrices describe source placement already baked into
+            # the mesh. Apply only the component/build transform, once.
+            vertices = np.asarray(vertices)
+            world_vertices = vertices @ world[:3, :3].T + world[:3, 3]
+            if not np.isfinite(world_vertices).all():
+                raise ValueError("3MF vertices contain non-finite values")
+            mirrored = np.linalg.det(world[:3, :3]) < 0
+            parent = config.get("name") or obj.get("name") or f"Object {oid}"
+            for number, (first, last, info, faces, colors) in enumerate(groups, 1):
+                # Share edge splits across ranges, keeping colors with their leaves.
+                if midpoints:
+                    faces, colors = _conform_faces(faces, colors, midpoints)
+                v = world_vertices
+                f = np.asarray(faces, dtype=np.int64)
+                name = parent
+                if len(ranges) > 1:
+                    name = info.get("name") or f"{parent} (volume {number})"
+                    used, inverse = np.unique(f.ravel(), return_inverse=True)
+                    v, f = v[used], inverse.reshape(f.shape)
+                if mirrored:
+                    f = f[:, ::-1]
+                key = f"mesh-{len(meshes):06d}"
+                source_object_names[key] = obj.get("name", "")
+                if ranges:
+                    source_volumes[key] = {
+                        "member": member, "object_id": oid, "parent": parent,
+                        "firstid": first, "lastid": last, "volume": info,
+                        "extruder": int(info.get("extruder") or 0) or int(config.get("extruder") or 0),
+                    }
+                meshes.append(PaintMesh(key, name, v, f, np.asarray(colors, dtype=np.uint8)))
 
         root, resources, unit = model(root_member)
         build = root.find("c:build", NS)
@@ -493,6 +533,8 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
             visit(member, item.get("objectid"), _transform(item.get("transform"), unit), {}, ())
     doc = PaintDocument(meshes, str(path.resolve()), {"format": "3mf", "units": "millimeter", "warnings": warnings,
                                                      "3mf_source_object_names": source_object_names, **statistics})
+    if source_volumes:
+        doc.metadata["3mf_source_volumes"] = source_volumes
     _load_stage(stage, "Checking model geometry and colors…")
     doc.validate()
     return doc
