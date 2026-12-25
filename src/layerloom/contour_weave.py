@@ -16,7 +16,7 @@ except ImportError:
 from xml.sax.saxutils import quoteattr, escape
 import numpy as np
 import shapely
-from shapely.geometry import LineString, Polygon, GeometryCollection
+from shapely.geometry import LineString, Polygon
 from shapely.ops import polygonize, unary_union, linemerge
 from .contour_options import ContourOptions
 from .contour_store import TriangleStore
@@ -300,7 +300,7 @@ def extrude_polygon(poly,low,high):
     for vertex in np.flatnonzero(boundary_degree>2):
         incident=np.flatnonzero(np.any(cap==vertex,axis=1));parents=list(range(len(incident)))
         def root(j):
-            while parents[j]!=j:parents[j]=parents[parents[j]];j=parents[j]
+            while parents[j]!=j:parents[j]=parents[parents[j]];j=parents[j]  # noqa: B023 (only this round calls it)
             return j
         neighbors={}
         for j,faceid in enumerate(incident):
@@ -487,7 +487,7 @@ def weave_contours(input_path,output_path,*,step=.08,first_layer_color='auto',op
                     for vv in store.iter_vertices(part.id):np.asarray(vv,dtype='<f8').tofile(spool.v);spool.vertices+=len(vv)
                     for ff in store.iter_faces(part.id):(np.asarray(ff,dtype='<u8')+base).tofile(spool.f);spool.triangles+=len(ff)
                 audit_tmp=work/'layers.jsonl'
-                with audit_tmp.open('w') as audit:
+                with audit_tmp.open('w', encoding='utf-8') as audit:
                     for i,(lo,hi,z) in enumerate(schedule()):
                         phase=int(math.floor((z-z0)/step+1e-8))
                         reference=layer_regions(store,z,phase,token if i==0 else None)
@@ -578,7 +578,7 @@ def weave_contours(input_path,output_path,*,step=.08,first_layer_color='auto',op
                 staged=[]
                 for target in [report_path,layer_path]:
                     path=staging_path(target);sidecars.append(path);staged.append(path)
-                staged[0].write_text(json.dumps(report,indent=2)+'\n')
+                staged[0].write_text(json.dumps(report,indent=2)+'\n', encoding='utf-8')
                 shutil.copyfile(audit_tmp,staged[1])
                 # The 3MF is the commit marker; no failure while staging reports
                 # may replace an existing final. Sidecars carry the model hash.

@@ -121,9 +121,31 @@ layerloom = [
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "src/layerloom/paint_tests", "src/layerloom/viewer_tests"]
 addopts = "-q"
 markers = ["gui: requires the optional GUI dependencies"]
+
+[tool.ruff]
+target-version = "py310"
+extend-exclude = ["docs", "experiments", "src/layerloom/legacy", "src/layerloom/outputs"]  # Kept as they were used.
+
+[tool.ruff.lint]
+# Only rules that find mistakes. Rules about style would change nearly every line of the older files.
+preview = true
+explicit-preview-rules = true
+select = [
+  "E9",      # Files that do not compile.
+  "F",       # Names that are missing or never used.
+  "B",       # Common traps, such as a list as a default argument.
+  "PLE",     # Certain errors.
+  "PLW1514", # Text files opened without an encoding, for which Windows has its own default.
+  "W605",    # Wrong escapes in strings, which later Python versions refuse.
+]
+ignore = [
+  "B007", # A loop variable without a use is often clearer than an underscore.
+  "B008", # The defaults that this finds are unchangeable settings objects.
+  "B905", # zip() without strict: too many places for too little.
+]
 
 [tool.uv]
 # Require wheels for the managed runtime on every supported desktop target.

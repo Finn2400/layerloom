@@ -427,7 +427,6 @@ def _circular_grid_points(divisions: int, radius: float = 1.0) -> List[Tuple[flo
     """
     pts: List[Tuple[float, float]] = []
     rings = max(1, divisions)
-    total = rings
     for i in range(rings):
         # radius in [0,1], area-uniform
         r = radius * math.sqrt((i + 0.5) / rings)
@@ -1169,7 +1168,7 @@ def cmd_diag(args):
         })
 
     if args.parts_csv:
-        with open(args.parts_csv, "w", newline="") as f:
+        with open(args.parts_csv, "w", encoding="utf-8", newline="") as f:
             w = csv.DictWriter(
                 f,
                 fieldnames=[
@@ -1183,7 +1182,7 @@ def cmd_diag(args):
         print(f"[info] wrote parts CSV: {args.parts_csv}", file=sys.stderr)
 
     if args.regions_csv:
-        with open(args.regions_csv, "w", newline="") as f:
+        with open(args.regions_csv, "w", encoding="utf-8", newline="") as f:
             w = csv.DictWriter(f, fieldnames=["region_index","polygon_xy"])
             w.writeheader()
             for i, poly in enumerate(regions):
@@ -1192,7 +1191,7 @@ def cmd_diag(args):
         print(f"[info] wrote regions CSV: {args.regions_csv}", file=sys.stderr)
 
     if args.centers_csv:
-        with open(args.centers_csv, "w", newline="") as f:
+        with open(args.centers_csv, "w", encoding="utf-8", newline="") as f:
             w = csv.DictWriter(f, fieldnames=["x","y","r","g","b","token","stack_index"])
             w.writeheader()
             for (x,y,(r,g,b),token,sidx) in centers:

@@ -12,23 +12,20 @@ This script is intentionally split into:
 from __future__ import annotations
 
 import argparse
-import csv
 import io
 import json
 import mimetypes
-import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
 import zipfile
 from xml.etree import ElementTree as ET
-from typing import Dict, Iterable, Iterator, List, Tuple
+from typing import Dict, Iterator, List, Tuple
 
 from benchmark_common import (
     JOB_COLUMNS,
@@ -497,8 +494,6 @@ def rewrite_staged_3mf_for_orca_assignments(path: Path) -> bool:
         name = str(md.get("name", "")).strip()
         if name:
             root_meta_pairs.append((name, (md.text or "").strip()))
-    root_meta = dict(root_meta_pairs)
-    title = root_meta.get("Title", path.stem)
 
     resources = root.find(f"{{{CORE_NS}}}resources")
     build = root.find(f"{{{CORE_NS}}}build")

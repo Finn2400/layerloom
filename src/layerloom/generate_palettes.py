@@ -137,7 +137,7 @@ def main():
             "description": spec["description"],
             "entries": subset
         }
-        with open(out_json, "w") as f:
+        with open(out_json, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
         print(f"[✓] Wrote {out_json} ({len(subset)} entries)")
 
@@ -172,7 +172,7 @@ def main():
             base_palette,
             measured_csv,
         )
-        with open(out_json, "w") as f:
+        with open(out_json, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
             f.write("\n")
         measured_count = data.get("calibration", {}).get("measured_token_count", 0)

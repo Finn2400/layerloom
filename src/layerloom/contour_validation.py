@@ -91,7 +91,7 @@ def audit_contours(source,candidate,report_path=None,tolerance=None):
     """
     started=time.monotonic();source=Path(source).resolve();candidate=Path(candidate).resolve()
     settings_path=candidate.with_suffix('.report.json')
-    settings=json.loads(settings_path.read_text())
+    settings=json.loads(settings_path.read_text(encoding='utf-8'))
     if settings.get('mode')!='layer-contour':raise ValueError('Expected layer-contour candidate settings')
     encoding=settings.get('coordinate_encoding')
     if encoding not in (None,'float64-roundtrip-17g'):
@@ -124,7 +124,7 @@ def audit_contours(source,candidate,report_path=None,tolerance=None):
             candidate_tokens_valid=all(p.noweave or (p.run is not None and len(p.run)==1) for p in b.parts)
             passthrough=_audit_passthrough(a,b,legacy_rounding=encoding is None)
             staged_layers=tmp/'layers.jsonl'
-            with staged_layers.open('w') as output:
+            with staged_layers.open('w', encoding='utf-8') as output:
                 i=0;lo=z0
                 while True:
                     hi=z0+first+i*step;z=(lo+hi)/2
@@ -189,7 +189,7 @@ def audit_contours(source,candidate,report_path=None,tolerance=None):
                 layers_report=str(layers_path),elapsed_seconds=time.monotonic()-started)
         # Publish diagnostics only after both stores are closed. These reports
         # never modify candidate bytes or its builder report.
-        staged_json=tmp/'aggregate.json';staged_json.write_text(json.dumps(result,indent=2)+'\n')
+        staged_json=tmp/'aggregate.json';staged_json.write_text(json.dumps(result,indent=2)+'\n', encoding='utf-8')
         staged_layers.replace(layers_path);staged_json.replace(report_path)
     return result
 

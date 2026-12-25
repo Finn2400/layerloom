@@ -121,7 +121,7 @@ def test_driver_checks_complete_runtime_provenance_for_both_2d_arms(monkeypatch,
                 result["implementation"]["bindings"]["partition_materials"] = "wrong.py"
             else:
                 result["implementation"]["source_sha256"]["contour_repair.py"] = "wrong"
-        Path(arguments["--output"]).write_text(json.dumps(result))
+        Path(arguments["--output"]).write_text(json.dumps(result), encoding="utf-8")
         observed.append((method, is_frozen))
         return SimpleNamespace(returncode=0, stdout="completed")
 

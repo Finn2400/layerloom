@@ -32,7 +32,7 @@ def test_independent_audit_uses_all_actual_layers(tmp_path):
     assert result['audit_revision']=='serialized-contours-3'
     assert not result['toolpaths_validated']
     assert result['passthrough']['passed']
-    rows=[json.loads(x) for x in Path(result['layers_report']).read_text().splitlines()]
+    rows=[json.loads(x) for x in Path(result['layers_report']).read_text(encoding='utf-8').splitlines()]
     assert [x['slice_z'] for x in rows]==pytest.approx([.08,.2,.28,.36,.44])
     assert all(r['passed'] for r in rows)
     assert result['source_hash_matches_candidate_reference']
@@ -112,7 +112,7 @@ def test_direct_singleton_geometry_is_included_in_contour_audit(tmp_path):
     assert report['direct_copy_parts']==1
     result=audit_contours(source,candidate)
     assert result['passed']
-    rows=[json.loads(x) for x in Path(result['layers_report']).read_text().splitlines()]
+    rows=[json.loads(x) for x in Path(result['layers_report']).read_text(encoding='utf-8').splitlines()]
     assert all(r['filaments']['c']['reference_area_mm2']==6 for r in rows)
     shift_candidate(candidate,.1)
     assert audit_contours(source,candidate)['failed_layers']==5

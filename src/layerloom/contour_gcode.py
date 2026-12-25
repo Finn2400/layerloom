@@ -41,6 +41,11 @@ class WallLayer:
     segments: list[WallSegment]
 
 
+def _gcode(path) -> TextIO:
+    """Open sliced G-code. Only its comments can hold anything but ASCII, in whatever encoding."""
+    return Path(path).open(encoding='utf-8', errors='replace')
+
+
 def iter_wall_layers(stream: TextIO, *, max_layer_segments: int = 1_000_000) -> Iterator[WallLayer]:
     """Read G0/G1, G90/91, M82/83, G92, tools and Orca/Prusa annotations.
 
@@ -215,8 +220,8 @@ def compare_gcode(reference, candidate, *, tolerance_mm=.02, width_tolerance_mm=
                    width_tolerance_mm=width_tolerance_mm,layers=0,failed_layers=0,combined_feature_geometry_failed_layers=0,
                    max_displacement_upper_mm=0.0,max_combined_feature_displacement_upper_mm=0.0,wall_paths_validated=False)
     try:
-        if report_path: report = Path(report_path).open('w')
-        with Path(reference).open() as a, Path(candidate).open() as b:
+        if report_path: report = Path(report_path).open('w', encoding='utf-8')
+        with _gcode(reference) as a, _gcode(candidate) as b:
             ia,ib=iter_wall_layers(a),iter_wall_layers(b)
             la,lb=next(ia,None),next(ib,None)
             while la is not None or lb is not None:
@@ -247,9 +252,9 @@ def render_wall_comparison(reference,candidate,layer_report,output_prefix,*,max_
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     from matplotlib.collections import LineCollection
-    from PIL import Image,ImageDraw
+    from PIL import Image
     worst=[];first=last=None
-    with Path(layer_report).open() as f:
+    with Path(layer_report).open(encoding='utf-8') as f:
         for line in f:
             row=json.loads(line);z=row['z_mm']
             if first is None:first=z
@@ -262,7 +267,7 @@ def render_wall_comparison(reference,candidate,layer_report,output_prefix,*,max_
     if not zs:raise ValueError('No printed wall layers to visualize')
     output_prefix=Path(output_prefix);output_prefix.parent.mkdir(parents=True,exist_ok=True)
     images=[]
-    with Path(reference).open() as a,Path(candidate).open() as b:
+    with _gcode(reference) as a,_gcode(candidate) as b:
         ia,ib=iter_wall_layers(a),iter_wall_layers(b);la,lb=next(ia,None),next(ib,None)
         for i,z in enumerate(zs):
             while la and la.z<z-1e-6:la=next(ia,None)
@@ -300,7 +305,7 @@ def diagnose_wall_differences(reference,candidate,layer_report,output_prefix,*,m
     import matplotlib.pyplot as plt
     from matplotlib.collections import LineCollection
     worst=[]
-    with Path(layer_report).open() as f:
+    with Path(layer_report).open(encoding='utf-8') as f:
         for line in f:
             row=json.loads(line)
             for g in row.get('combined_feature_deposition',[]):
@@ -322,7 +327,7 @@ def diagnose_wall_differences(reference,candidate,layer_report,output_prefix,*,m
             xy=np.asarray(poly.exterior.coords);ax.fill(xy[:,0],xy[:,1],color=color,alpha=alpha)
             for ring in poly.interiors:
                 xy=np.asarray(ring.coords);ax.plot(xy[:,0],xy[:,1],color=color,alpha=.5,lw=.4)
-    with Path(reference).open() as aa,Path(candidate).open() as bb:
+    with _gcode(reference) as aa,_gcode(candidate) as bb:
         ia,ib=iter_wall_layers(aa),iter_wall_layers(bb);la,lb=next(ia,None),next(ib,None)
         for _,z,tool in requested:
             while la and la.z<z-1e-6:la=next(ia,None)
@@ -346,7 +351,7 @@ def diagnose_wall_differences(reference,candidate,layer_report,output_prefix,*,m
             set_low,set_high=hausdorff_bounds(af,bf)
             def nearby(segments):
                 return [dict(start=s.start,end=s.end,feature=s.feature,width_mm=s.width)
-                        for s in segments if shapely.LineString([s.start,s.end]).distance(point)<.6]
+                        for s in segments if shapely.LineString([s.start,s.end]).distance(point)<.6]  # noqa: B023 (only this round calls it)
             row=dict(z_mm=z,tool=tool,worst_sampled_centerline_distance_mm=distance,
                 sampling_residual_mm=.001,direction=label,point=list(point.coords[0]),nearest=list(near.coords[0]),
                 reference_wall_length_mm=ag.length,candidate_wall_length_mm=bg.length,
@@ -373,7 +378,7 @@ def diagnose_wall_differences(reference,candidate,layer_report,output_prefix,*,m
             row['image']=str(path);details.append(row)
     report=dict(reference=str(reference),candidate=str(candidate),strict_gate_unchanged=True,
                 interpretation='Nominal wall-only swept footprint uses annotated width/2 round buffers. It excludes infill and is not a measured physical bead or print test.',layers=details)
-    path=Path(str(output_prefix)+'.json');path.write_text(json.dumps(report,indent=2)+'\n')
+    path=Path(str(output_prefix)+'.json');path.write_text(json.dumps(report,indent=2)+'\n', encoding='utf-8')
     return dict(report=str(path),images=[r['image'] for r in details])
 
 def main(argv=None):
@@ -384,7 +389,7 @@ def main(argv=None):
     result=compare_gcode(a.reference,a.candidate,tolerance_mm=a.tolerance_mm,width_tolerance_mm=a.width_tolerance_mm,report_path=a.report)
     if a.plot_prefix:result['visuals']=render_wall_comparison(a.reference,a.candidate,a.report,a.plot_prefix)
     if a.diagnostic_prefix:result['footprint_diagnostics']=diagnose_wall_differences(a.reference,a.candidate,a.report,a.diagnostic_prefix)
-    Path(a.report+'.summary.json').write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result,indent=2))
+    Path(a.report+'.summary.json').write_text(json.dumps(result,indent=2)+'\n', encoding='utf-8');print(json.dumps(result,indent=2))
     return 0 if result['wall_paths_validated'] else 1
 
 if __name__=='__main__':raise SystemExit(main())

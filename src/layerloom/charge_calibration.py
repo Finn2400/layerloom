@@ -77,7 +77,7 @@ def build(output: Path, step: float = 0.08):
     write_orca_multipart_3mf(specs,str(output/'RWB_dots_PRINT_008mm.3mf'),
                             title='RWB calibration dots - 0.08mm',
                             extruder_by_token={'m':1,'w':2,'c':3})
-    with (output/'measurements.csv').open('w',newline='') as f:
+    with (output/'measurements.csv').open('w',newline='', encoding='utf-8') as f:
         writer=csv.DictWriter(f,fieldnames=list(rows[0]));writer.writeheader();writer.writerows(rows)
     entries={}
     for r in rows:
@@ -86,7 +86,7 @@ def build(output: Path, step: float = 0.08):
     document={'name':'RWB electrostatic provisional 0.08mm','slot_filaments':SLOTS,
               'layer_height_mm':step,'entries':list(entries.values()),
               'warning':'Nominal screen targets only. Import measurements before calibrated matching.'}
-    (output/'RWB_provisional_palette.json').write_text(json.dumps(document,indent=2))
+    (output/'RWB_provisional_palette.json').write_text(json.dumps(document,indent=2), encoding='utf-8')
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
@@ -102,7 +102,7 @@ def build(output: Path, step: float = 0.08):
 
 
 def import_measurements(csv_path: Path, output: Path):
-    with csv_path.open(newline='') as f:
+    with csv_path.open(encoding='utf-8', newline='') as f:
         rows=list(csv.DictReader(f))
     groups={}
     for row in rows:
@@ -133,8 +133,8 @@ def import_measurements(csv_path: Path, output: Path):
     document={'name':'Measured RWB electrostatic 0.08mm','slot_filaments':SLOTS,
               'calibration':{'source_csv':str(csv_path),'layer_height_mm':0.08,
                              'unmeasured_recipes':'excluded','sequence_order':'preserved'},'entries':entries}
-    output.write_text(json.dumps(document,indent=2))
-    with output.with_suffix('.errors.csv').open('w',newline='') as f:
+    output.write_text(json.dumps(document,indent=2), encoding='utf-8')
+    with output.with_suffix('.errors.csv').open('w',newline='', encoding='utf-8') as f:
         writer=csv.DictWriter(f,fieldnames=list(errors[0]));writer.writeheader();writer.writerows(errors)
     mapped=[]
     for value in np.linspace(-10,10,81):
@@ -148,7 +148,7 @@ def import_measurements(csv_path: Path, output: Path):
         match=nearest_calibrated_palette_entry(candidates,target)
         mapped.append({'potential':float(value),'target_hex':target,'token':match['token'],
                        'measured_hex':match['hex']})
-    with output.with_suffix('.potential_lookup.csv').open('w',newline='') as f:
+    with output.with_suffix('.potential_lookup.csv').open('w',newline='', encoding='utf-8') as f:
         writer=csv.DictWriter(f,fieldnames=['potential','target_hex','token','measured_hex']);writer.writeheader();writer.writerows(mapped)
     return document
 

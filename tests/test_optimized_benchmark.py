@@ -287,7 +287,7 @@ def install_stub_workers(monkeypatch, output, rows, frozen, tamper=None):
         if tamper:
             tamper(result)
         result["timings"]["core_s"] = float(len(observed) + 1)
-        Path(arguments["--output"]).write_text(json.dumps(result))
+        Path(arguments["--output"]).write_text(json.dumps(result), encoding="utf-8")
         observed.append(method)
         return SimpleNamespace(returncode=0, stdout="stub worker completed\n")
 

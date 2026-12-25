@@ -77,7 +77,7 @@ def validate(distributions: Path) -> None:
         "scripts/smoke_source_archive.py",
         "packaging/macos/bundle_config.py", "packaging/macos/smoke_gui.py",
     }
-    for directory in ("tests", "src/layerloom/paint_tests", "experiments/planar_bands"):
+    for directory in ("tests", "src/layerloom/paint_tests", "src/layerloom/viewer_tests", "experiments/planar_bands"):
         source_required.update(str(path.relative_to(source_root)).replace("\\", "/")
                                for path in (source_root / directory).glob("*.py"))
     source_required.update("src/" + name for name in runtime)

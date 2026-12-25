@@ -6,7 +6,7 @@ import pytest
 import trimesh
 import manifold3d as mf
 from layerloom.export import write_basic_3mf
-from layerloom.region_weave import prepare_document, source_status, weave_regions, validate_written_output
+from layerloom.region_weave import prepare_document, source_status, weave_regions
 from layerloom.paint_io import load_paint_document
 
 

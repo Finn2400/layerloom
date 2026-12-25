@@ -14,7 +14,6 @@ from qtpy import QtCore, QtWidgets, QtTest
 
 from layerloom.gui_app import _load_current_gui_module
 from layerloom.paint_examples import example_document, assert_roundtrip
-from layerloom.paint_io import load_paint_document
 from layerloom.paint_tests.gui_proof import point, click_action, save_via_ui, screenshot, digest, model_rows
 
 

@@ -48,7 +48,7 @@ def artifact_metrics(path):
     elif path.suffix.lower()=='.gcode':
         import re
         motion=0; extrusion_arguments=0
-        with path.open(errors='replace') as f:
+        with path.open(errors='replace', encoding='utf-8') as f:
             for line in f:
                 code=line.split(';',1)[0].strip()
                 if re.match(r'G(?:0|1|2|3)(?:\s|[XYZEFIJKR]|$)',code,re.I):
@@ -62,7 +62,7 @@ def run_measured(command,log_path,*,timeout_s=3600,env=None):
     try:import psutil
     except ImportError as e:raise RuntimeError('Benchmarks require the bench extra: psutil') from e
     start=time.monotonic(); peak=0; samples=0; timed_out=False; rss_errors=set()
-    with Path(log_path).open('w') as log:
+    with Path(log_path).open('w', encoding='utf-8') as log:
         process=subprocess.Popen(command,stdout=log,stderr=subprocess.STDOUT,env=env,start_new_session=True)
         try:
             monitored=psutil.Process(process.pid)
@@ -131,7 +131,7 @@ def _source_environment():
 
 def _report_for(output):
     for p in [output.with_suffix('.report.json'),Path(str(output)+'.report.json')]:
-        if p.exists():return json.loads(p.read_text())
+        if p.exists():return json.loads(p.read_text(encoding='utf-8'))
     return None
 
 
@@ -143,7 +143,7 @@ def _exclusive_benchmark(function):
         directory=Path(output_dir).resolve();directory.mkdir(parents=True,exist_ok=True)
         lock=directory/'.benchmark.lock'
         try:
-            with lock.open('x') as f:f.write(str(os.getpid())+'\n')
+            with lock.open('x', encoding='utf-8') as f:f.write(str(os.getpid())+'\n')
         except FileExistsError as exc:
             raise RuntimeError(f'Benchmark directory is already locked: {lock}. Use a new directory; inspect the recorded PID before removing a stale lock.') from exc
         try:return function(input_path,output_dir,*args,**kwargs)
@@ -182,7 +182,7 @@ def benchmark(input_path,output_dir,*,repeats=3,step=.08,first_height=.16,
                     try:row['visual_report']=render_comparison(input_path,output,output_dir/(stem+'-visual'),step=step,first_height=first_height)
                     except Exception as e:row['visual_error']=str(e)
             cases.append(row)
-            (output_dir/'benchmark.json').write_text(json.dumps(summary,indent=2)+'\n')
+            (output_dir/'benchmark.json').write_text(json.dumps(summary,indent=2)+'\n', encoding='utf-8')
     # Zero-simplification new-mode output is the controlled reference for unequal
     # first layers. Legacy's historical first-band semantics are reported separately.
     from layerloom.contour_gcode import compare_gcode
@@ -212,7 +212,7 @@ def benchmark(input_path,output_dir,*,repeats=3,step=.08,first_height=.16,
             for key in ['artifact','gcode']:
                 if key in row:
                     Path(row[key]['path']).unlink(missing_ok=True);row[key]['removed_redundant_repeat']=True
-    (output_dir/'benchmark.json').write_text(json.dumps(summary,indent=2)+'\n')
+    (output_dir/'benchmark.json').write_text(json.dumps(summary,indent=2)+'\n', encoding='utf-8')
     return summary
 
 
@@ -240,7 +240,7 @@ def render_comparison(source,candidate,output_prefix,*,step=.08,first_height=.16
             if audit.exists():
                 import heapq
                 worst=[];actual_first=actual_last=None
-                with audit.open() as f:
+                with audit.open(encoding='utf-8') as f:
                     for line in f:
                         row=json.loads(line);item=(float(row.get('max_boundary_distance_mm',0)),float(row['slice_z']))
                         actual_last=item[1]
@@ -307,7 +307,7 @@ def slice_orca(input_path,output_path,profile_json,*,step=None,first_height=None
     input_path=Path(input_path).resolve();output_path=Path(output_path).resolve()
     output_path.parent.mkdir(parents=True,exist_ok=True)
     staging_started=time.monotonic();runtime=runtime_metadata()
-    profile=json.loads(Path(profile_json).read_text())
+    profile=json.loads(Path(profile_json).read_text(encoding='utf-8'))
     with zipfile.ZipFile(input_path) as zin:
         if 'Metadata/layerloom_contour.json' in zin.namelist():
             manifest=json.loads(zin.read('Metadata/layerloom_contour.json'))
@@ -406,20 +406,20 @@ def slice_orca(input_path,output_path,profile_json,*,step=None,first_height=None
                 diagnostics={}
                 for diagnostic in sliced.glob('*.json'):
                     if diagnostic.stat().st_size<10*1024*1024:
-                        try:diagnostics[diagnostic.name]=json.loads(diagnostic.read_text())
+                        try:diagnostics[diagnostic.name]=json.loads(diagnostic.read_text(encoding='utf-8'))
                         except (ValueError,UnicodeError):pass
                 failure_stage=output_path.with_suffix('.failed-stage.3mf');shutil.copy2(staged,failure_stage)
                 result.update(full_slice_completed=False,files_found=[p.name for p in files],slicer_diagnostics=diagnostics,failure_stage=str(failure_stage))
-                output_path.with_suffix('.slice.json').write_text(json.dumps(result,indent=2)+'\n')
+                output_path.with_suffix('.slice.json').write_text(json.dumps(result,indent=2)+'\n', encoding='utf-8')
                 raise RuntimeError(f'Orca full slicing failed; see {log}')
             shutil.copy2(files[0],output_path)
             output_path.with_suffix('.failed-stage.3mf').unlink(missing_ok=True)
     result.update(full_slice_completed=True,gcode=artifact_metrics(output_path))
-    with output_path.open(errors='replace') as generated:
+    with output_path.open(errors='replace', encoding='utf-8') as generated:
         for _,line in zip(range(100),generated):
             if line.startswith('; generated by '):
                 result['slicer_generator']=line.strip('; \n');break
-    output_path.with_suffix('.slice.json').write_text(json.dumps(result,indent=2)+'\n')
+    output_path.with_suffix('.slice.json').write_text(json.dumps(result,indent=2)+'\n', encoding='utf-8')
     return result
 
 
@@ -431,7 +431,7 @@ def summarize_evidence(benchmark_paths, slice_paths, wall_paths, output_dir, *, 
                   scope="Local file generation and slicing only; no physical print, upload, or printer action.")
     def source_record(path):
         path=Path(path);record=artifact_metrics(path)
-        return record,json.loads(path.read_text())
+        return record,json.loads(path.read_text(encoding='utf-8'))
     for path in benchmark_paths:
         record,data=source_record(path)
         item=dict(evidence_file=record,runtime=data.get('runtime'),interruption_note=data.get('interruption_note'),input=data['input'],step_mm=data['step_mm'],
@@ -471,7 +471,7 @@ def summarize_evidence(benchmark_paths, slice_paths, wall_paths, output_dir, *, 
         full_slicing='untested' if not slices else ('passed' if all(x['result'].get('full_slice_completed',False) for x in slices) else 'failed'),
         wall_preservation='untested' if not walls else ('passed' if all(x['result'].get('wall_paths_validated',False) for x in walls) else 'failed'),
         visual_inspection='recorded' if visual_review_note else 'pending',physical_print='untested')
-    (output_dir/'report.json').write_text(json.dumps(evidence,indent=2)+'\n')
+    (output_dir/'report.json').write_text(json.dumps(evidence,indent=2)+'\n', encoding='utf-8')
     lines=['# Layer-contour benchmark evidence','',evidence['scope'],'',
            '| Case / mode | Runs | Triangles | 3MF MiB | Median weave s | Peak observed RSS MiB | Builder contour checks |',
            '| --- | ---: | ---: | ---: | ---: | ---: | --- |']
@@ -499,7 +499,7 @@ def summarize_evidence(benchmark_paths, slice_paths, wall_paths, output_dir, *, 
         lines.append(f"- {name}: {'passed' if row.get('wall_paths_validated') else 'FAILED'}; {row.get('failed_layers',0)}/{row.get('layers',0)} layers failed; maximum strict displacement upper bound {row.get('max_displacement_upper_mm',0):.6f} mm; combined-feature per-filament upper bound {row.get('max_combined_feature_displacement_upper_mm',0):.6f} mm.")
     lines += ['', '## Visual review','',visual_review_note or 'Pending inspection. Generated images alone do not constitute sign-off.','',
               'This bundle includes failures and untested gates deliberately. Contour validation and resource savings do not certify downstream wall placement. Source evidence, profile hashes and output hashes are retained in [report.json](report.json).','']
-    (output_dir/'report.md').write_text('\n'.join(lines))
+    (output_dir/'report.md').write_text('\n'.join(lines), encoding='utf-8')
     return dict(json=str(output_dir/'report.json'),markdown=str(output_dir/'report.md'),gates=evidence['gates'])
 
 
@@ -523,7 +523,7 @@ def main(argv=None):
         result=slice_orca(a.input,a.output,a.profile_json,executable=a.executable,timeout_s=a.timeout_s,step=a.step,first_height=a.first_layer_height,source_reference=a.source_reference,thin_wall_fixture=a.thin_wall_fixture);print(json.dumps(result,indent=2));return 0
     if a.action=='visual':result=render_comparison(a.source,a.candidate,a.output_prefix,step=a.step,first_height=a.first_layer_height)
     else:
-        template=json.loads(Path(a.slicer_command_json).read_text()) if a.slicer_command_json else None
+        template=json.loads(Path(a.slicer_command_json).read_text(encoding='utf-8')) if a.slicer_command_json else None
         if template is not None and (not isinstance(template,list) or not all(isinstance(x,str) for x in template)):p.error('Slicer command must be an argv array')
         result=benchmark(a.input,a.output_dir,repeats=a.repeats,step=a.step,first_height=a.first_layer_height,
                          modes=a.modes,memory_budget_mib=a.memory_budget_mib,timeout_s=a.timeout_s,

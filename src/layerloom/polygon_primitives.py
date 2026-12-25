@@ -9,7 +9,7 @@ outlines, and clipped color cells much safer than triangle-fan extrusion.
 from __future__ import annotations
 
 import math
-from typing import Iterable, Iterator, Sequence
+from typing import Iterator, Sequence
 
 import numpy as np
 import trimesh

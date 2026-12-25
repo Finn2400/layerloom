@@ -11,7 +11,7 @@
 #
 import argparse, sys, zipfile, math, re, time, json
 import xml.etree.ElementTree as ET
-from typing import List, Tuple, Optional, Dict
+from typing import Optional, Dict
 import numpy as np
 import trimesh
 
@@ -179,7 +179,6 @@ def main():
     for (idx, oid, name, mesh), z0 in zip(parts, per_z0):
         K = int(k_over.get(idx, args.groups))
         kmin, kmax = _compute_band_range(mesh, z0, args.layer_height_mm)
-        nbands = max(0, (kmax - kmin + 1))
 
         # accumulate per-group triangle counts for non-empty bands
         group_tris = [0]*K
@@ -237,7 +236,7 @@ def main():
 
     if args.manifest:
         try:
-            with open(args.manifest, "w") as f:
+            with open(args.manifest, "w", encoding="utf-8") as f:
                 json.dump(manifest, f, indent=2)
             print(f"[info] wrote manifest: {args.manifest}")
         except Exception as e:

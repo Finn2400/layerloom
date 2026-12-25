@@ -18,7 +18,7 @@ import zipfile
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / 'src'))
-from layerloom.contour_benchmark import benchmark, artifact_metrics
+from layerloom.contour_benchmark import benchmark
 
 
 def write_grid_box(path, subdivisions, *, width=10., depth=10., height=.8, recipe='cmy'):
@@ -93,7 +93,7 @@ def run(output_dir,*,repeats=3,base_subdivisions=64,base_layers=100,
                'Fixture generation is streamed, but its RSS is not part of the weave measurements.',
                'Fresh workers and fixed one-thread math libraries reduce warm-state and concurrency noise.'],cases=cases)
     def save():
-        (output_dir/'stress_summary.json').write_text(json.dumps(report,indent=2)+'\n')
+        (output_dir/'stress_summary.json').write_text(json.dumps(report,indent=2)+'\n', encoding='utf-8')
     for series in ['source_density','layer_count']:
         for scale in [1,4,16]:
             stem=f'{series}-{scale}x'

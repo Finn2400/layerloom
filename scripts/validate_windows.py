@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 import platform
-import shutil
 import subprocess
 import tempfile
 import zipfile
@@ -58,7 +57,7 @@ def main(argv=None):
     installer, = artifacts.glob('*-setup.exe')
     portable, = artifacts.glob('*-portable.zip')
     for path in (installer, portable):
-        digest, name = path.with_suffix(path.suffix + '.sha256').read_text().split()
+        digest, name = path.with_suffix(path.suffix + '.sha256').read_text(encoding='utf-8').split()
         assert name == path.name and hashlib.sha256(path.read_bytes()).hexdigest() == digest
     report = {'status': 'running', 'windows': platform.version(), 'architecture': platform.machine(),
               'manual_smartscreen_test': 'not performed; silent CI setup is not a browser-download test',
@@ -97,7 +96,7 @@ def main(argv=None):
             report['native_dependencies'] = audit_native_tree(app)
             assert 'worker/layerloom-worker.exe' in expected and '_internal/python312.dll' in expected
             assert not any('pymeshlab' in p or '_tkinter' in p for p in expected)
-            info = json.loads((app / 'build-info.json').read_text())
+            info = json.loads((app / 'build-info.json').read_text(encoding='utf-8'))
             report['build'] = info
             # /DIR is test isolation only: normal setup defaults to LocalAppData.
             installed = work / 'installed café' / 'LayerLoom'
@@ -126,7 +125,7 @@ def main(argv=None):
             (installed / 'worker/layerloom-worker.exe').unlink()
             command([*setup, f'/LOG={report_dir / "reinstall.log"}'], cwd=work, env=env, log=report_dir / 'setup-repair.log')
             verify_payload(installed, expected)
-            assert sentinel.read_text() == 'preserve user data'
+            assert sentinel.read_text(encoding='utf-8') == 'preserve user data'
             report['reinstall_repair'] = 'passed; missing worker restored and user file preserved'
             unrelated = work / 'unrelated working folder'
             unrelated.mkdir()
@@ -156,7 +155,7 @@ def main(argv=None):
                     gui_env = dict(env, LAYERLOOM_SMOKE_FULL_BENCHY=('1' if label == 'installed' else '0'))
                     command([folder / 'LayerLoom.exe', '--desktop-smoke-test', target], cwd=unrelated, env=gui_env,
                             log=target / 'gui.log', timeout=900)
-                    gui = json.loads((target / 'gui-smoke.json').read_text())
+                    gui = json.loads((target / 'gui-smoke.json').read_text(encoding='utf-8'))
                     assert gui['status'] == 'passed' and gui['frozen'], gui
                     if label == 'installed':
                         assert gui['benchy_export']['reopened_faces'] > 0
@@ -168,7 +167,7 @@ def main(argv=None):
             command([uninstaller, '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
                      f'/LOG={report_dir / "uninstall.log"}'], cwd=work, env=env, log=report_dir / 'uninstaller.log')
             assert not (installed / 'LayerLoom.exe').exists() and not shortcut.exists()
-            assert sentinel.read_text() == 'preserve user data'
+            assert sentinel.read_text(encoding='utf-8') == 'preserve user data'
             assert output.is_file(), 'Uninstall removed an exported model'
             report['uninstall'] = 'passed; exported models and unrecognized user file preserved'
             report['status'] = 'passed'

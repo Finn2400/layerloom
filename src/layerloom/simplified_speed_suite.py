@@ -14,7 +14,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 import io
 from pathlib import Path
-from typing import Dict, Iterable, List, Sequence, Tuple
+from typing import Dict, List, Sequence, Tuple
 import xml.etree.ElementTree as ET
 import zipfile
 

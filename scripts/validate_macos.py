@@ -115,7 +115,7 @@ def validate_desktop_glb(worker_prefix, *, work, env, report_dir):
     command([*worker_prefix, "glb-import", source, "--out", imported, "--manifest-out", manifest,
              "--settings", json.dumps({"units": "millimeters", "detail": "original"})],
             cwd=work, env=env, log=report_dir / "desktop-glb.log")
-    colors = json.loads(manifest.read_text())
+    colors = json.loads(manifest.read_text(encoding="utf-8"))
     assert len(colors["objects"]) >= 2, "Desktop import lost distinct source colors"
     assert colors["surface_partition_supported"], colors
     # Emulate explicit GUI recipe assignments without importing source code into
@@ -139,7 +139,7 @@ def validate_desktop_glb(worker_prefix, *, work, env, report_dir):
     command([*worker_prefix, "region-weave", assigned, "--out", output,
              "--layer-height", "0.5", "--pitch", "0.5"],
             cwd=work, env=env, log=report_dir / "desktop-region-weave.log")
-    report = json.loads(output.with_suffix(".region-report.json").read_text())
+    report = json.loads(output.with_suffix(".region-report.json").read_text(encoding="utf-8"))
     assert report["saved_geometry"]["volume_mm3"] > 0
     assert len(report["saved_geometry"]["parts"]) >= 2
     assert source.read_bytes() == original
@@ -161,7 +161,7 @@ def main(argv=None):
         now = time.monotonic()
         timings.append({"stage": stage, "monotonic_seconds": now,
                         "elapsed_seconds": round(now - started, 3)})
-        (report_dir / "validation-stages.json").write_text(json.dumps(timings, indent=2) + "\n")
+        (report_dir / "validation-stages.json").write_text(json.dumps(timings, indent=2) + "\n", encoding="utf-8")
     mark("native_checks_started")
     with (args.app / "Contents/Info.plist").open("rb") as stream:
         info = plistlib.load(stream)
@@ -206,7 +206,7 @@ def main(argv=None):
                                                log=report_dir / "worker-runtime.log"))
             assert worker_runtime["frozen"] and worker_runtime["lib3mf"]["ok"], worker_runtime
             assert Path(worker_runtime["executable"]).resolve() == helper.resolve(), worker_runtime
-            build = json.loads((relocated / "Contents/Resources/build-info.json").read_text())
+            build = json.loads((relocated / "Contents/Resources/build-info.json").read_text(encoding="utf-8"))
             for key in ("version", "python", "architecture"):
                 assert worker_runtime[key] == build[key], (key, worker_runtime, build)
             for name in ("lib3mf", "numpy", "trimesh", "manifold3d"):
@@ -238,7 +238,7 @@ def main(argv=None):
                 command([executable, "--desktop-smoke-test", report_dir], cwd=work, env=env,
                         log=report_dir / "gui.log", timeout=900)
                 mark("gui_process_finished")
-                gui = json.loads((report_dir / "gui-smoke.json").read_text())
+                gui = json.loads((report_dir / "gui-smoke.json").read_text(encoding="utf-8"))
                 assert gui["status"] == "passed" and gui["frozen"], gui
                 report["gui"] = gui
             report["status"] = "passed"
@@ -249,7 +249,7 @@ def main(argv=None):
         raise
     finally:
         report["elapsed_seconds"] = round(time.monotonic() - started, 3)
-        (report_dir / "validation.json").write_text(json.dumps(report, indent=2) + "\n")
+        (report_dir / "validation.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return 0
 
 

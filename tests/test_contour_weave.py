@@ -15,7 +15,7 @@ import shapely
 from shapely.geometry import Polygon, box
 from shapely.ops import unary_union
 import trimesh
-from manifold3d import Manifold, Mesh64, CrossSection
+from manifold3d import Manifold, Mesh64
 
 from layerloom.contour_options import ContourOptions
 from layerloom.contour_store import TriangleStore
@@ -307,7 +307,6 @@ def test_woven_hole_and_overlapping_parts_are_not_lost(tmp_path):
 
 def test_no_weave_copy_and_no_full_source_import(tmp_path, monkeypatch):
     import layerloom.ingest
-    import layerloom.contour_weave as backend
     p=source(tmp_path,[('woven__PAT_cy__',solid_box(height=.24)),('detail__NOWEAVE__',solid_box(x=.4,y=.6,height=.3,offset=(5,2,1)))])
     def forbidden(*a,**kw): raise AssertionError('Whole-mesh ingestion is forbidden')
     monkeypatch.setattr(layerloom.ingest,'read_parts',forbidden)

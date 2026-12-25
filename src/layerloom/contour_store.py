@@ -14,7 +14,6 @@ from pathlib import Path
 import hashlib
 import itertools
 import math
-import os
 import posixpath
 import re
 import shutil

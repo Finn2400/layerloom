@@ -29,7 +29,7 @@ from layerloom.export import LeafMeshSpec, write_orca_multipart_3mf
 from layerloom.palette_assignment import load_palette_entries, nearest_palette_entry
 from layerloom.paint_export_control import (
     DEFAULT_MEMORY_BUDGET_BYTES, ExportCancelled, ExportControl,
-    ExportMemoryBudgetExceeded, estimate_export_resources,
+    estimate_export_resources,
 )
 from layerloom.paint_parts import SourceParts, divided_faces, faces_within
 from layerloom.publish import new_name_note, publish_file
@@ -1065,7 +1065,8 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
     source_volume = float(source.volume())
     # Source topology and the search index are no longer needed. Releasing
     # them before the largest final unions keeps these phases from overlapping.
-    del surface, source, bodies, face_recipes, source_parts, midpoints
+    del surface, source, face_recipes, source_parts
+    bodies = None  # It keeps the source alive, and shown_elsewhere keeps it.
     control.release_source_working_memory()
 
     items, material_rows, final_solids = [], [], []

@@ -139,7 +139,7 @@ def main():
 
     if args.csv:
         try:
-            with open(args.csv, "w", newline="") as f:
+            with open(args.csv, "w", encoding="utf-8", newline="") as f:
                 w = csv.DictWriter(f, fieldnames=["idx","object_id","name","triangles","xmin","xmax","ymin","ymax","zmin","zmax"])
                 w.writeheader()
                 for r in rows: w.writerow(r)

@@ -181,7 +181,7 @@ def test_driver_runs_fresh_workers_serially_with_controls_and_checkpoints(monkey
         assert arguments["--audit"] == ("full" if job["repeat"] == 1 else "none")
         result = completed_run(job["repeat"], len(observed) + 1, case=job["case"],
                                height=job["height_mm"], method=job["method"])["result"]
-        Path(arguments["--output"]).write_text(json.dumps(result))
+        Path(arguments["--output"]).write_text(json.dumps(result), encoding="utf-8")
         observed.append(job)
         return SimpleNamespace(returncode=0, stdout="worker completed\n")
 
@@ -211,7 +211,7 @@ def test_driver_continues_after_crash_and_timeout_and_preserves_diagnostics(monk
         if len(calls) == 2:
             raise benchmark.subprocess.TimeoutExpired(command, kwargs["timeout"], output=b"timed out\xff")
         result = completed_run(1, 1, case=arguments["--case"], method=arguments["--method"])["result"]
-        Path(arguments["--output"]).write_text(json.dumps(result))
+        Path(arguments["--output"]).write_text(json.dumps(result), encoding="utf-8")
         return SimpleNamespace(returncode=0, stdout="worker completed")
 
     monkeypatch.setattr(benchmark.subprocess, "run", fake_worker)

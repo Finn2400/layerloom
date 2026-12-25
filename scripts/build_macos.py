@@ -14,7 +14,6 @@ import importlib.metadata
 import json
 import os
 import platform
-import plistlib
 import shutil
 import subprocess
 import sys
@@ -144,11 +143,11 @@ def main(argv=None):
     if sys.platform != "darwin" or platform.machine() not in MINIMUM:
         parser.error("Build on a native arm64 or x86_64 Mac; cross-compilation is unsupported.")
     arch = platform.machine()
-    expected_python = (ROOT / ".python-version").read_text().strip()
+    expected_python = (ROOT / ".python-version").read_text(encoding="utf-8").strip()
     if platform.python_version() != expected_python:
         parser.error(f"Use the locked desktop environment with Python {expected_python}.")
     import tomllib
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     build = ROOT / "build/macos" / arch
@@ -185,7 +184,7 @@ def main(argv=None):
         "signing": "ad-hoc", "notarized": False,
         **source_identity(ROOT),
     }
-    (app / "Contents/Resources/build-info.json").write_text(json.dumps(build_info, indent=2) + "\n")
+    (app / "Contents/Resources/build-info.json").write_text(json.dumps(build_info, indent=2) + "\n", encoding="utf-8")
     sign_app(app)
     final_app = output / "LayerLoom.app"
     if final_app.exists():
@@ -207,7 +206,7 @@ def main(argv=None):
         run(["/usr/bin/hdiutil", "create", "-volname", f"LayerLoom {version} - Drag to Applications", "-srcfolder", dmg_stage,
              "-ov", "-format", "UDZO", dmg])
         digest = hashlib.sha256(dmg.read_bytes()).hexdigest()
-        dmg.with_suffix(".dmg.sha256").write_text(f"{digest}  {dmg.name}\n")
+        dmg.with_suffix(".dmg.sha256").write_text(f"{digest}  {dmg.name}\n", encoding="utf-8")
         print(f"Created {dmg}")
     return 0
 

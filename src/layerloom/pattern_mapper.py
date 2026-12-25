@@ -8,7 +8,6 @@ import json
 import math
 import ssl
 import subprocess
-import sys
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path

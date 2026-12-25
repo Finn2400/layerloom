@@ -17,7 +17,7 @@
 #
 import argparse, sys, zipfile, math, time
 import xml.etree.ElementTree as ET
-from typing import List, Tuple, Optional
+from typing import Optional
 import numpy as np
 import trimesh
 

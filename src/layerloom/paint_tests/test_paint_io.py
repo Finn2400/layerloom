@@ -12,7 +12,7 @@ import trimesh
 from layerloom import publish
 from layerloom.paint_model import PaintDocument, PaintMesh
 from layerloom.paint_examples import _write_source_color_fixture_3mf
-from layerloom.paint_io import (CORE, MAT, decode_paint_annotation,
+from layerloom.paint_io import (CORE, decode_paint_annotation,
                                load_paint_document, save_paint_document)
 
 

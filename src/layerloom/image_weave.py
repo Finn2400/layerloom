@@ -17,7 +17,7 @@ from scipy import ndimage
 from scipy.optimize import linear_sum_assignment
 from shapely import set_precision
 from shapely import affinity
-from shapely.geometry import GeometryCollection, MultiPolygon, Point, Polygon
+from shapely.geometry import GeometryCollection, Point, Polygon
 from shapely.ops import unary_union
 
 from layerloom.export import (

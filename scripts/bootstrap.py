@@ -128,7 +128,7 @@ def installation_lock(root: Path, timeout: float = 1200):
                     print("Another LayerLoom setup is running. Waiting for it to finish...", flush=True)
                     announced = True
                 if time.monotonic() - start > timeout:
-                    raise SetupError("Another setup is still running. Close it, then reopen LayerLoom.")
+                    raise SetupError("Another setup is still running. Close it, then reopen LayerLoom.") from None
                 time.sleep(0.25)
         try:
             yield

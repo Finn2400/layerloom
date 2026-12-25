@@ -12,7 +12,7 @@ import trimesh
 from layerloom.paint_examples import _write_source_color_fixture_3mf
 from layerloom.paint_model import PaintDocument, PaintMesh
 from layerloom.paint_workspace_model import PaintWorkspaceModel
-from layerloom.transform_3mf import Bounds3D, TransformPlan, compute_transform_plan, rotation_matrix_xyz
+from layerloom.transform_3mf import Bounds3D, compute_transform_plan, rotation_matrix_xyz
 
 
 def multipart_document():

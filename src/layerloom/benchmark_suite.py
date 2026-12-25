@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import math
 import os
 from pathlib import Path
 import shutil
@@ -450,7 +449,7 @@ def generate_suite(out_dir: Path, *, generate_woven: bool, verbose: bool, strict
     write_csv(weave_status_csv, weave_status_rows, WEAVE_STATUS_COLUMNS)
 
     color_map_csv = manifests_dir / "color_map.csv"
-    with open(color_map_csv, "w", newline="") as f:
+    with open(color_map_csv, "w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=["token", "hex"])
         writer.writeheader()
         for token, hexv in TOKEN_HEX.items():

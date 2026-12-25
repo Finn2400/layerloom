@@ -26,7 +26,6 @@ from benchmark_common import (
     PRINTERS,
     ensure_dir,
     read_csv,
-    write_csv,
 )
 
 METHOD_ORDER = ["woven_prism", "stacked_cells", "coplanar_grid"]

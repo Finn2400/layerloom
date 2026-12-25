@@ -15,13 +15,12 @@ into LayerLoom and auto-assign from per-part `source_hex` metadata.
 from __future__ import annotations
 
 import argparse
-import colorsys
 import csv
 import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import matplotlib
 matplotlib.use("Agg")
@@ -145,7 +144,7 @@ def _fallback_cmy_hue(fractions: Dict[str, float]) -> float:
     total = c + m + y
     if total <= 1e-9:
         return 0.0
-    cn, mn, yn = c / total, m / total, y / total
+    mn, yn = m / total, y / total
     x = (mn + 0.5 * yn) - CMY_CENTROID[0]
     yy = (math.sqrt(3.0) / 2.0 * yn) - CMY_CENTROID[1]
     if abs(x) < 1e-9 and abs(yy) < 1e-9:
@@ -162,7 +161,7 @@ def _fractions_to_count_site(fractions: Dict[str, float]) -> Tuple[Tuple[float, 
 
     cmy_total = c + m + y
     if cmy_total > 1e-9:
-        cn, mn, yn = c / cmy_total, m / cmy_total, y / cmy_total
+        mn, yn = m / cmy_total, y / cmy_total
         dx = (mn + 0.5 * yn) - CMY_CENTROID[0]
         dy = (math.sqrt(3.0) / 2.0 * yn) - CMY_CENTROID[1]
         if abs(dx) < 1e-12 and abs(dy) < 1e-12:
@@ -515,7 +514,7 @@ def export_sphere(
     write_3mf_as_assembly(named_meshes, out_3mf, title, metadata_by_label=metadata_by_label)
 
     if parts_csv:
-        with open(parts_csv, "w", newline="") as f:
+        with open(parts_csv, "w", encoding="utf-8", newline="") as f:
             writer = csv.DictWriter(
                 f,
                 fieldnames=[

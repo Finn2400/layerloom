@@ -42,8 +42,9 @@ def write(path, objects, item, **files):
     return path
 
 
-def orca(path, *parts, paint=None, transforms={}, item='<item objectid="99"/>'):
+def orca(path, *parts, paint=None, transforms=None, item='<item objectid="99"/>'):
     """One object made of (name, mesh, kind) parts, as Orca and Bambu Studio save it."""
+    transforms = transforms or {}
     objects = "".join(f'<object id="{i}" name="{name}">{mesh_xml(mesh, paint if i == 1 else None)}</object>'
                       for i, (name, mesh, _kind) in enumerate(parts, 1))
     components = "".join(f'<component objectid="{i}" transform="{transforms.get(i, "1 0 0 0 1 0 0 0 1 0 0 0")}"/>'

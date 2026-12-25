@@ -1,5 +1,4 @@
 from io import StringIO
-import json
 import pytest
 from shapely.geometry import LineString, MultiLineString
 from layerloom.contour_gcode import iter_wall_layers, compare_gcode, hausdorff_bounds

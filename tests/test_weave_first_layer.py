@@ -50,7 +50,6 @@ def test_first_layer_override_splits_single_token_volume():
         first_layer_token="m",
     )
 
-    labels = [label for label, _mesh in parts]
     base = next(part for label, part in parts if "__first_layer__PAT_m__" in label)
     remainder = next(part for label, part in parts if "__direct__PAT_c__" in label)
     assert len(parts) == 2

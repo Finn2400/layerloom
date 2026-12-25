@@ -12,6 +12,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint:
+    if: github.event.repository.private == false
+    name: Look for mistakes in the code
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.13.0'
+      - run: uvx ruff@0.15.22 check --output-format github
+
   test:
     if: github.event.repository.private == false
     name: ${{ matrix.os }} / locked Python
@@ -49,7 +61,7 @@ jobs:
       - name: Diagnose runtime and packaged resources
         run: uv run --no-sync layerloom-doctor
       - name: Run tests, including bootstrap recovery and worker processes
-        run: uv run --no-sync pytest tests src/layerloom/paint_tests
+        run: uv run --no-sync pytest
       - name: Contour repair CLI smoke test
         run: |
           uv run --no-sync python -m layerloom.contour_repair examples/tutorial_cmy_cubes.3mf "contour smoke output.3mf" --layer-height 0.20
@@ -109,7 +121,7 @@ jobs:
           print(result.stdout)
           print(result.stderr)
           assert result.returncode == 0
-          assert "baked+repacked(stream)" in result.stdout
+          assert "[done] Weave complete" in result.stdout
           with zipfile.ZipFile(output) as archive:
               model = ET.fromstring(archive.read("3D/3dmodel.model"))
           ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}

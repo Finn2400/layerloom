@@ -164,7 +164,6 @@ def test_unsupported_manifold_dependency_fails_before_geometry_work(tmp_path, mo
 
 @pytest.mark.parametrize("failure", ["directory", "locked_report"])
 def test_report_publication_failure_keeps_successful_geometry_and_prior_report(tmp_path, monkeypatch, failure):
-    from layerloom import paint_export
     output = tmp_path / "painted dragon – 彩色.3mf"
     report_path = output.with_suffix(".paint-report.json")
     if failure == "directory":

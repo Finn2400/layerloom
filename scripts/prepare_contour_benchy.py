@@ -48,7 +48,7 @@ def prepare(source, destination):
                 first_layer_slice_z_mm=.08,
                 first_layer_area_mm2=sum(g.area for g in regions.values()),
             )
-    destination.with_suffix(".json").write_text(json.dumps(manifest, indent=2) + "\n")
+    destination.with_suffix(".json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest
 
 

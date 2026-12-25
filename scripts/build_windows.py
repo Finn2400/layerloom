@@ -35,11 +35,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if sys.platform != "win32" or platform.machine().lower() not in {"amd64", "x86_64"}:
         parser.error("Build on native 64-bit Intel/AMD Windows.")
-    expected = (ROOT / ".python-version").read_text().strip()
+    expected = (ROOT / ".python-version").read_text(encoding="utf-8").strip()
     if platform.python_version() != expected:
         parser.error(f"Use the locked environment with Python {expected}.")
     iscc = find_iscc()
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     build = ROOT / "build/windows"

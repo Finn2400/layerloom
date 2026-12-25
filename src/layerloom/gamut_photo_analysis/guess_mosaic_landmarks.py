@@ -11,8 +11,6 @@ QC overlays.
 from __future__ import annotations
 
 import argparse
-import math
-import tempfile
 from pathlib import Path
 from typing import Sequence
 

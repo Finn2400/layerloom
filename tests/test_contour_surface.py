@@ -1,9 +1,8 @@
 from __future__ import annotations
 import numpy as np
 import pytest
-import shapely
 import trimesh
-from shapely.geometry import Polygon,box,Point,MultiPolygon
+from shapely.geometry import Polygon,box,MultiPolygon
 from layerloom.contour_surface import LayerSurfaceEmitter
 
 
@@ -26,7 +25,6 @@ def assert_sections(mesh,profiles,step=.2):
     q=Manifold(Mesh64(mesh.vertices,np.asarray(mesh.faces,dtype=np.uint64)))
     assert str(q.status())=='Error.NoError'
     for i,p in enumerate(profiles):
-        polygons=q.slice((i+.5)*step).to_polygons()
         # CrossSection.area includes signed holes.
         assert abs(q.slice((i+.5)*step).area()-p.area)<.001
 

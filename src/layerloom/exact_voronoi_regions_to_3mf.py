@@ -327,7 +327,7 @@ def export_regions(
     )
 
     if parts_csv:
-        with open(parts_csv, "w", newline="") as f:
+        with open(parts_csv, "w", encoding="utf-8", newline="") as f:
             writer = csv.DictWriter(
                 f,
                 fieldnames=[

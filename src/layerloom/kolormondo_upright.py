@@ -473,7 +473,6 @@ def _straight_edge_fixture(
     upright: UprightConfig,
     wall_height: float = 8.0,
 ) -> List[FixtureComponent]:
-    cx = upright.plate_center_x_mm
     cy = upright.plate_center_y_mm
     face = 0.5 * globe.plate_thickness_mm
     inner_y = face + upright.fixture_face_clearance_mm

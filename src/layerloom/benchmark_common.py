@@ -169,7 +169,7 @@ def token_sequence(token_family: str, count: int = CELL_COUNT) -> List[str]:
 
 
 def write_csv(path: os.PathLike | str, rows: Iterable[Dict[str, object]], fieldnames: List[str]) -> None:
-    with open(path, "w", newline="") as f:
+    with open(path, "w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         for row in rows:
@@ -177,5 +177,5 @@ def write_csv(path: os.PathLike | str, rows: Iterable[Dict[str, object]], fieldn
 
 
 def read_csv(path: os.PathLike | str) -> List[Dict[str, str]]:
-    with open(path, "r", newline="") as f:
+    with open(path, "r", encoding="utf-8", newline="") as f:
         return list(csv.DictReader(f))
