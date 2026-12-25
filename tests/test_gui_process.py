@@ -354,7 +354,8 @@ def test_region_weave_uses_the_file_the_worker_really_wrote(tmp_path, reported):
               "missing": tmp_path / "gone.3mf"}.get(reported)
     if reported == "renamed":
         actual.write_bytes(b"new weave")
-    stdout = "a library notice\n" + (json.dumps({"output": str(actual)}) if actual else "not json") + "\n"
+    stdout = "a library notice\n" + (json.dumps({"output": str(actual), "warnings": ["Some parts overlap."]})
+                                    if actual else "not json") + "\n"
     errors = []
     window = SimpleNamespace(
         _glb_surface_partition_supported=True, current_palette_name="Normal",
@@ -365,6 +366,7 @@ def test_region_weave_uses_the_file_the_worker_really_wrote(tmp_path, reported):
         window, "input.3mf", step=.16, output_path=str(requested))
     if reported in {"requested", "renamed"}:
         assert result == str(actual) and not errors
+        assert window._weave_warnings == ["Some parts overlap."]
     else:
         assert result is None and len(errors) == 1
 

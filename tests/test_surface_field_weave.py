@@ -29,6 +29,15 @@ def test_nested_cross_section_and_disjoint_islands():
     assert not any(mesh_defects(extrude_profile(profile, 0, .12)).values())
 
 
+def test_cross_section_with_self_touching_hairline_rings():
+    """A shrunken real slice between two touching parts; GEOS refused to join it."""
+    from types import SimpleNamespace
+    rings = [np.array([[-1.776, -3.503], [-1.395, -3.995], [-1.387, -4.005]]),
+             np.array([[1.203, -2.763], [.493, -1.51], [.485, -1.495], [1.215, -2.785]])]
+    profile = planar_region(SimpleNamespace(to_polygons=lambda: rings), precision=0)
+    assert profile.is_valid and 0 < profile.area < .001
+
+
 @pytest.mark.parametrize("layer", range(12))
 def test_partition_and_global_recipe_phase(layer):
     field = np.broadcast_to(np.linspace(-1, 1, 21)[:, None, None], (21, 21, 4)).copy()

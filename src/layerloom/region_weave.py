@@ -154,7 +154,7 @@ def weave_regions(source, output, *, layer_height=.16, pitch=.5, palette_name='N
             if note:
                 destination_report = published.with_suffix('.region-report.json')
                 report.update(output_3mf=str(published), report_path=str(destination_report),
-                              requested_output_3mf=str(output), warnings=[note])
+                              requested_output_3mf=str(output), warnings=[note, *report.get('warnings', [])])
                 staged_report.write_text(json.dumps(report, indent=2, allow_nan=False), encoding='utf-8')
             publish_file(staged_report, destination_report)
         except OSError as exc:

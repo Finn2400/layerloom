@@ -32,8 +32,10 @@ def planar_region(cross_section, precision=0.001):
     regions = [Polygon(rings[r].exterior.coords,
                        [rings[h].exterior.coords for h in tree.successors(r)])
                for r in roots]
-    valid = shapely.make_valid(shapely.union_all(regions))
-    return shapely.set_precision(shapely.union_all(list(polygons(valid))), precision)
+    # Hairline cracks between touching parts give rings that touch themselves.
+    # GEOS cannot join those, so repair every region before the union.
+    valid = [polygon for region in shapely.make_valid(regions) for polygon in polygons(region)]
+    return shapely.set_precision(shapely.union_all(valid), precision)
 
 
 def field_regions(field, cover, origin, pitch, levels, runs, z, layer_index,

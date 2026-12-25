@@ -126,9 +126,9 @@ def test_open_surface_is_rejected_before_writing(tmp_path):
     assert not path.exists()
 
 
-def test_overlapping_solids_and_unbounded_work_are_rejected(tmp_path):
+def test_duplicated_solids_and_unbounded_work_are_rejected(tmp_path):
     mesh = trimesh.creation.box((2, 2, 2))
-    with pytest.raises(ValueError, match="Overlapping"):
+    with pytest.raises(ValueError, match="test 0: this would disappear"):
         export_painted_3mf(document(mesh, mesh.copy()), tmp_path / "overlap.3mf")
     with pytest.raises(ValueError, match="grid cells"):
         export_painted_3mf(document(mesh), tmp_path / "large.3mf", max_cells=1)
@@ -382,10 +382,10 @@ def test_sub_layer_retention_uses_saved_recipe_global_phase(tmp_path):
 
 def test_fine_grid_cleanup_uses_placed_float32_spacing_without_losing_components(tmp_path):
     import manifold3d as mf
-    # The tiny inward notch is representable near the source origin, but falls
+    # The tiny outward bump is representable near the source origin, but falls
     # between adjacent float32 values after placement near X=128 mm. Its nearly
     # collinear boundary triangles must be cleaned within the declared ULP bound.
-    polygon = np.array([[0, 0], [2, 0], [2, 2], [0, 2], [0.000003, 1]], dtype=float)
+    polygon = np.array([[0, 0], [2, 0], [2, 2], [0, 2], [-0.000003, 1]], dtype=float)
     solid = mf.CrossSection([polygon]).extrude(2)
     data = solid.to_mesh64()
     mesh = trimesh.Trimesh(data.vert_properties, data.tri_verts, process=False)

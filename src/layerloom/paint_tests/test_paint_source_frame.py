@@ -68,10 +68,13 @@ def test_local_conversion_keeps_world_alignment_cavity_and_face_paint():
             np.testing.assert_array_equal(getattr(old, key), getattr(new, key))
 
 
-def test_retry_rejects_overlap_in_world_coordinates():
-    with pytest.raises(ValueError, match="Overlapping source solids"):
-        prepare(painted(split_box().apply_translation([128, 128, 1]),
-                        trimesh.creation.box().apply_translation([128.5, 128, 1])))
+def test_retry_joins_overlapping_parts_in_world_coordinates():
+    first = split_box().apply_translation([128, 128, 1])
+    _, solid, _, rows = prepare(painted(first, trimesh.creation.box().apply_translation([129, 128, 1])))
+    assert "local_float32_origin_mm" in rows[0]  # The retry was really needed.
+    assert [row["volume_mm3"] for row in rows] == pytest.approx([8, 1])
+    assert solid.volume() == pytest.approx(8.5)
+    np.testing.assert_allclose(solid.bounding_box(), [127, 127, 0, 129.5, 129, 2])
 
 
 def test_retry_rejects_unresolved_local_collision():

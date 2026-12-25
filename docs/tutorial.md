@@ -42,9 +42,13 @@ height; XY color detail uses 0.5 mm sampling. You stay in Arrange and can change
 region assignments before weaving. Separate closed material parts retain their
 existing weaving workflow.
 
-A source with holes, duplicate walls, or overlapping solids needs correction
-before weaving; importing colors does not repair it. Opening a GLB while
-already in **Paint** uses the separate surface-editing workflow.
+Closed parts may touch or overlap. Each part keeps its own colors up to the
+wall it shares with its neighbor. Where parts overlap, the one later in the list
+is kept, as in slicers, and LayerLoom tells you how much overlapped.
+
+A source with holes or duplicate walls needs correction before weaving;
+importing colors does not repair it. Opening a GLB while already in **Paint**
+uses the separate surface-editing workflow.
 
 New models and bundled examples start centered on the plate and resting on it.
 Their size and the spacing between parts are preserved. Saved `.llpaint`

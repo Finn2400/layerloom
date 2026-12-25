@@ -712,6 +712,10 @@ def test_export_report_warning_is_visible_without_claiming_geometry_failure(wind
     assert not notices
     assert window.export_result_dock.isVisible()
     assert "Geometry saved; audit report is locked." in window.export_result_dock.warnings.text()
+    window._export_success({"output_path": "model.3mf", "report_written": True, "warnings": ["Some parts overlap."]})
+    assert "audit report" not in window.statusBar().currentMessage()
+    assert "please read the note" in window.statusBar().currentMessage()
+    assert "Some parts overlap." in window.export_result_dock.warnings.text()
 
 
 def test_memory_preflight_rejects_before_snapshot_or_thread(window, monkeypatch, tmp_path):

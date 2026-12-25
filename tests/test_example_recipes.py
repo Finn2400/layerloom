@@ -77,11 +77,12 @@ def test_real_benchy_layer_202_measures_exported_partition_without_resnapping():
         surface, recipes, domain, z=z, layer_index=202, pitch=.5,
         origin=bounds[0, :2], precision=.001, interface_offset=.001,
         nearest_query=nearest.query)
-    # A second snapped union loses a tiny sloping triangle on this real layer.
-    # It used to be reported as material overlap despite disjoint material interiors.
+    # Snapping the finished regions once more used to lose a tiny sloping triangle
+    # on this real layer, which was then reported as material overlap. Regions
+    # from one shared cut already lie on the grid, so nothing can move again.
     exact = [shapely.set_precision(region, 0) for region in regions.values()]
     assert shapely.intersection(*exact).area == 0
     assert overlap < 1e-10 and gap == 0
     assert area == pytest.approx(sum(region.area for region in exact), abs=1e-10)
     resnapped = shapely.union_all(exact, grid_size=.001)
-    assert area - resnapped.area > domain.area * 1e-8
+    assert resnapped.area == pytest.approx(area, abs=domain.area * 1e-8)

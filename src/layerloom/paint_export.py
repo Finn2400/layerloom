@@ -28,6 +28,7 @@ from layerloom.paint_export_control import (
     DEFAULT_MEMORY_BUDGET_BYTES, ExportCancelled, ExportControl,
     ExportMemoryBudgetExceeded, estimate_export_resources,
 )
+from layerloom.paint_parts import SourceParts, divided_faces, faces_within
 from layerloom.publish import new_name_note, publish_file
 from layerloom.surface_field_weave import mesh_defects, planar_region, polygons
 from layerloom.tokens import ALL_TOKENS, COLOR_OBJECT_LABELS, TOKEN_HEX, token_is_valid
@@ -202,10 +203,16 @@ def _local_source_solid(mesh, label, defects, control):
 
 
 def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]], *,
-                     component_details: list | None = None, control: ExportControl | None = None):
+                     component_details: list | None = None, part_solids: list | None = None,
+                     control: ExportControl | None = None):
+    """Validate the source solids and combine them; parts may touch or overlap.
+
+    ``part_solids`` receives ``(solid, first_face, last_face + 1)`` per part,
+    so later stages can tell which part owns a place where several meet.
+    """
     surfaces, solids, recipes = [], [], []
     source_rows = []
-    for item in document.meshes:
+    for part_index, item in enumerate(document.meshes):
         if control is not None:
             control.checkpoint()
         vertices = np.asarray(item.vertices, dtype=np.float64)
@@ -253,6 +260,8 @@ def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]]
             solid = _as_manifold(mesh, label)
         surfaces.append(mesh)
         solids.append(solid)
+        if part_solids is not None:
+            part_solids.append((solid, len(recipes), len(recipes) + len(faces)))
         for start in range(0, len(rgba), 65536):
             if control is not None:
                 control.checkpoint()
@@ -275,7 +284,7 @@ def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]]
                                "bounds_mm": part.bounds.tolist()})
             if component_details is not None and signed_volume > 0:
                 component_details.append({"key": str(item.key), "name": label,
-                    "component": component_index, "mesh": part,
+                    "part": part_index, "component": component_index, "mesh": part,
                     "signed_volume_mm3": signed_volume,
                     "recipes": sorted({str(assignments[_hex(rgb)]["token"]) for rgb in rgba[face_ids]})})
         source_rows.append({**conversion, "key": str(item.key), "name": label,
@@ -299,11 +308,6 @@ def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]]
         control.checkpoint()
     if source.status() != mf.Error.NoError or source.num_tri() == 0:
         raise ValueError("Could not combine source solids")
-    source_sum = sum(row["volume_mm3"] for row in source_rows)
-    overlap = max(0.0, source_sum - float(source.volume()))
-    if overlap > max(1e-5, source_sum * 1e-6):
-        raise ValueError("Overlapping source solids have ambiguous surface paint. "
-                         "Resolve their overlap before exporting (all disjoint components are supported).")
     return surface, source, np.asarray(recipes, dtype=object), source_rows
 
 
@@ -364,28 +368,21 @@ def _layer_domain(cross_section: Any, *, precision: float, layer_index: int):
     return domain
 
 
-def _partition_layer(surface: trimesh.Trimesh, face_recipes: np.ndarray,
-                     domain: Any, *, z: float, layer_index: int, pitch: float,
-                     origin: np.ndarray, precision: float, interface_offset: float,
-                     source_colors: bool = False, control: ExportControl | None = None,
-                     nearest_query: Callable | None = None):
-    """Clip a complete grid to the footprint, then color every surviving cell.
-
-    Sampling each clipped cell at an interior point retains narrow/disconnected
-    pieces even when no regular grid center lies inside them.
-    """
-    xmin, ymin, xmax, ymax = domain.bounds
+def _grid_pieces(region: Any, *, pitch: float, origin: np.ndarray, precision: float,
+                 control: ExportControl | None = None) -> list:
+    """Clip the global paint grid to one region; return its connected pieces."""
+    xmin, ymin, xmax, ymax = region.bounds
     lo = np.floor((np.asarray((xmin, ymin)) - origin) / pitch).astype(int)
     hi = np.ceil((np.asarray((xmax, ymax)) - origin) / pitch).astype(int)
     if control is not None:
-        control.live_layer_bytes = math.prod(int(value) + 1 for value in hi - lo) * 2048
+        control.live_layer_bytes += math.prod(int(value) + 1 for value in hi - lo) * 2048
         control.check_memory(stage="layer grid")
     xs = origin[0] + np.arange(lo[0], hi[0] + 1) * pitch
     ys = origin[1] + np.arange(lo[1], hi[1] + 1) * pitch
     xx, yy = np.meshgrid(xs[:-1], ys[:-1], indexing="xy")
     ux, uy = np.meshgrid(xs[1:], ys[1:], indexing="xy")
     cells = shapely.box(xx.ravel(), yy.ravel(), ux.ravel(), uy.ravel())
-    cells = shapely.intersection(cells, domain, grid_size=precision)
+    cells = shapely.intersection(cells, region, grid_size=precision)
     cells = cells[shapely.area(cells) > 0]
     # A clipped square can contain several disconnected islands. Give each its
     # own sample so a thin component cannot borrow a neighbor's surface color.
@@ -393,52 +390,88 @@ def _partition_layer(surface: trimesh.Trimesh, face_recipes: np.ndarray,
     if control is not None:
         control.live_layer_bytes += len(pieces) * 4096
         control.check_memory(stage="split layer cells")
+    return pieces
+
+
+def _assign_interfaces(regions: Mapping[str, Any], outline: Any, offset: float,
+                       precision: float) -> dict[str, Any]:
+    """Widen earlier materials by ``offset`` and divide the layer without overlap.
+
+    A categorical grid can have diagonal point contacts. A fixed, very small
+    interface priority resolves these: earlier materials gain up to ``offset``,
+    later materials give up that strip. Applying the same priority to every
+    layer also resolves contacts where adjacent slabs would otherwise meet only
+    along an edge. The outside silhouette is preserved, and no intentional
+    clearance/air gap is added. A speck thinner than the offset cannot be
+    printed; it joins its neighbors.
+    """
+    ordered = _material_order(regions)
+    widened = [shapely.buffer(regions[token], offset, join_style="mitre") for token in ordered[:-1]]
+    walls = shapely.intersection(shapely.boundary(widened), outline)
+    faces = divided_faces([shapely.boundary(outline), *walls], precision)
+    faces = faces[faces_within(faces, outline, precision)]  # The rest are holes in the layer.
+    owners = np.full(len(faces), len(widened))
+    for index in reversed(range(len(widened))):
+        owners[faces_within(faces, widened[index], precision)] = index
+    result = {}
+    for index, token in enumerate(ordered):
+        if np.any(owners == index):
+            result[token] = shapely.coverage_union_all(faces[owners == index])
+    return result
+
+
+def _partition_layer(surface: trimesh.Trimesh, face_recipes: np.ndarray,
+                     domain: Any, *, z: float, layer_index: int, pitch: float,
+                     origin: np.ndarray, precision: float, interface_offset: float,
+                     source_colors: bool = False, control: ExportControl | None = None,
+                     nearest_query: Callable | None = None, source_parts: SourceParts | None = None):
+    """Clip a complete grid to the footprint, then color every surviving cell.
+
+    Sampling each clipped cell at an interior point retains narrow/disconnected
+    pieces even when no regular grid center lies inside them. ``source_parts``
+    splits cells along the walls between parts and keeps each part's own paint.
+    """
+    shares, outline = ([(None, domain)], domain) if source_parts is None else source_parts.shares(domain, z)
+    pieces, owners = [], []
+    if control is not None:
+        control.live_layer_bytes = 0
+    for owner, region in shares:
+        clipped = _grid_pieces(region, pitch=pitch, origin=origin, precision=precision, control=control)
+        pieces.extend(clipped)
+        owners.extend([owner] * len(clipped))
     if not pieces:
         raise ValueError("Non-empty layer lost all cells at the selected precision")
     samples = shapely.point_on_surface(pieces)
     xy = shapely.get_coordinates(samples)
     points = np.c_[xy, np.full(len(xy), z)]
     face_indices = []
-    batch_size = 4096 if control is None or nearest_query is not None else control.nearest_batch_size(len(surface.faces))
+    indexed = source_parts is not None or nearest_query is not None
+    batch_size = 4096 if control is None or indexed else control.nearest_batch_size(len(surface.faces))
     for start in range(0, len(points), batch_size):
         if control is not None:
             control.checkpoint()
         batch = points[start:start + batch_size]
-        face_indices.append(nearest_query(batch) if nearest_query is not None else
-                            _nearest_faces(surface, batch, control=control))
+        if source_parts is not None:
+            face_indices.append(source_parts.nearest(batch, owners[start:start + batch_size]))
+        else:
+            face_indices.append(nearest_query(batch) if nearest_query is not None else
+                                _nearest_faces(surface, batch, control=control))
     selected = face_recipes[np.concatenate(face_indices)]
     materials = (selected if source_colors else
                  np.asarray([recipe[layer_index % len(recipe)] for recipe in selected], dtype=object))
+    tokens = sorted(set(materials))
     regions = {}
     pieces = np.asarray(pieces, dtype=object)
-    for token in sorted(set(materials)):
+    for token in tokens:
         if control is not None:
             control.checkpoint()
-        regions[token] = shapely.union_all(pieces[materials == token], grid_size=precision)
-    # A categorical grid can have diagonal point contacts. A fixed, very small
-    # interface priority resolves these into an overlap-free partition: earlier
-    # materials gain up to interface_offset, later materials give up that strip.
-    # Applying the same priority to every layer also resolves contacts where
-    # adjacent slabs would otherwise meet only along an edge. The outside
-    # silhouette is preserved, and no intentional clearance/air gap is added.
-    if interface_offset and len(regions) > 1:
-        remaining = domain
-        regularized = {}
-        ordered = _material_order(regions)
-        for i, token in enumerate(ordered):
-            if control is not None:
-                control.checkpoint()
-            if i == len(ordered) - 1:
-                region = remaining
-            else:
-                expanded = shapely.buffer(regions[token], interface_offset, join_style="mitre")
-                region = shapely.intersection(expanded, remaining, grid_size=precision)
-            region = _polygonal(region, precision)
-            if region.is_empty:
-                raise ValueError(f"Layer {layer_index}: material {token} is thinner than interface tolerance")
-            regularized[token] = region
-            remaining = _polygonal(shapely.difference(remaining, region, grid_size=precision), precision)
-        regions = regularized
+        # A layer of one material is simply the outline: nothing to merge.
+        regions[token] = (outline if len(tokens) == 1 else
+                          shapely.union_all(pieces[materials == token], grid_size=precision))
+    if len(tokens) > 1 and (interface_offset or len(shares) > 1):
+        if control is not None:
+            control.checkpoint()
+        regions = _assign_interfaces(regions, outline, interface_offset, precision)
     # Measure the exact region coordinates that will be extruded. Another
     # grid-snapped union can change their outline and invent (or hide) overlap.
     # Dropping the precision model leaves every coordinate unchanged.
@@ -498,8 +531,8 @@ def _interior_sample(mesh: trimesh.Trimesh, *, control: ExportControl | None = N
     raise ValueError("Could not find a verified interior sample for a sub-layer component")
 
 
-def _sub_layer_parts(surface, face_recipes, details, midpoints, z0, zmax, layer_height, mode, *,
-                     control: ExportControl | None = None, nearest_query: Callable | None = None):
+def _sub_layer_parts(face_recipes, details, midpoints, z0, zmax, layer_height, mode, *,
+                     source_parts: SourceParts, control: ExportControl | None = None):
     """Retain missed positive components as physical mesh geometry.
 
     Each clipped piece is smaller than the declared layer spacing. Its material
@@ -511,7 +544,8 @@ def _sub_layer_parts(surface, face_recipes, details, midpoints, z0, zmax, layer_
             control.checkpoint()
         mesh = detail["mesh"]
         lower, upper = np.asarray(mesh.bounds)[:, 2]
-        if np.any((midpoints > lower) & (midpoints < upper)):
+        # Like the layer sections: the bottom plane counts, the top does not.
+        if np.any((midpoints >= lower) & (midpoints < upper)):
             continue
         first = max(0, int(math.floor((lower - z0) / layer_height)))
         last = min(len(midpoints) - 1, int(math.ceil((upper - z0) / layer_height)) - 1)
@@ -520,7 +554,9 @@ def _sub_layer_parts(surface, face_recipes, details, midpoints, z0, zmax, layer_
                 control.checkpoint()
             low, high = z0 + layer * layer_height, min(zmax, z0 + (layer + 1) * layer_height)
             part = mesh
-            if lower < low or upper > high:
+            # Rounding noise at a layer boundary is not worth a cut: it would
+            # leave a sliver without a measurable inside.
+            if lower < low - 1e-9 or upper > high + 1e-9:
                 # Clipping is only needed if a missed object crosses a layer
                 # boundary. Normalize first so the engine's scale tolerance
                 # cannot erase an otherwise printable small positive object.
@@ -536,13 +572,10 @@ def _sub_layer_parts(surface, face_recipes, details, midpoints, z0, zmax, layer_
                 part = trimesh.Trimesh(np.asarray(data.vert_properties)[:, :3]*scale+center,
                                        np.asarray(data.tri_verts), process=False)
             sample = _interior_sample(part, control=control)
-            if control is not None and nearest_query is None:
-                control.nearest_batch_size(len(surface.faces))
-            face = int((nearest_query(sample[None, :]) if nearest_query is not None else
-                        _nearest_faces(surface, sample[None, :], control=control))[0])
+            face = int(source_parts.nearest(sample[None, :], [detail["part"]])[0])
             recipe = str(face_recipes[face])
             token = recipe if mode == "source" else recipe[layer % len(recipe)]
-            retained.append({"mesh": part, "token": token, "audit": {
+            retained.append({"mesh": part, "part": detail["part"], "token": token, "audit": {
                 "source_key": detail["key"], "source_component": detail["component"],
                 "source_recipes": detail["recipes"], "sample_xyz_mm": sample.tolist(),
                 "sampled_global_source_face": face, "sampled_recipe": recipe,
@@ -550,6 +583,63 @@ def _sub_layer_parts(surface, face_recipes, details, midpoints, z0, zmax, layer_
                 "original_triangles": len(part.faces), "original_bounds_mm": part.bounds.tolist(),
                 "policy": "Exact sub-layer exterior; one verified interior nearest-surface paint sample at global layer phase"}})
     return retained
+
+
+def _uncovered_pieces(retained, footprints, layer_spans, precision: float, *,
+                      control: ExportControl | None = None):
+    """Cut sub-layer pieces back to the space that nothing else fills.
+
+    A thin piece can reach into its layer's printed footprint or, where parts
+    overlap, into another piece. The footprint or the part later in the list
+    keeps the shared space. Returns the pieces and the parts that lost one.
+    """
+    pieces, by_layer, lost = {}, defaultdict(list), set()
+    for index in reversed(range(len(retained))):
+        if control is not None:
+            control.checkpoint()
+        piece = retained[index]
+        mesh, layer = piece["mesh"], piece["audit"]["layer_index"]
+        low, high = np.asarray(mesh.bounds)
+        blockers = [other["mesh"] for other in by_layer[layer] if other["part"] != piece["part"]
+                    and np.all(other["mesh"].bounds[0] < high) and np.all(other["mesh"].bounds[1] > low)]
+        if layer in footprints:
+            window = shapely.box(*(low[:2] - precision), *(high[:2] + precision))
+            nearby = shapely.intersection(footprints[layer], window)
+            if shapely.area(nearby) > 0:
+                blockers.append(_region_solid(nearby, *layer_spans[layer]))
+        remains = _remaining_meshes(mesh, blockers, precision) if blockers else [mesh]
+        if not remains:
+            lost.add(piece["part"])
+        pieces[index] = [piece if rest is mesh else {**piece, "mesh": rest, "audit": {
+            **piece["audit"], "cut_triangles": len(rest.faces), "cut_bounds_mm": rest.bounds.tolist()}}
+            for rest in remains]
+        by_layer[layer].extend(pieces[index])
+    return [piece for index in sorted(pieces) for piece in pieces[index]], lost
+
+
+def _remaining_meshes(mesh: trimesh.Trimesh, blockers, precision: float) -> list[trimesh.Trimesh]:
+    """``mesh`` minus ``blockers``, one mesh per connected remainder."""
+    # A normalized scale keeps the engine's tolerance from erasing tiny pieces.
+    center, scale = np.asarray(mesh.bounds).mean(axis=0), float(np.max(mesh.extents))
+
+    def normalized(shape):
+        if isinstance(shape, mf.Manifold):
+            return shape.translate(tuple(-center)).scale((1 / scale,) * 3)
+        return mf.Manifold(mf.Mesh64(np.ascontiguousarray((shape.vertices - center) / scale),
+                                     np.ascontiguousarray(shape.faces, dtype=np.uint64)))
+
+    whole = normalized(mesh)
+    rest = whole - mf.Manifold.batch_boolean([normalized(shape) for shape in blockers], mf.OpType.Add)
+    if rest.volume() > whole.volume() * (1 - 1e-6):
+        return [mesh]
+    result = []
+    for shape in rest.decompose():
+        # Rounded outlines leave shavings a few grid steps thick. Skip those.
+        if 2 * shape.volume() * scale > 3 * precision * shape.surface_area():
+            data = shape.to_mesh64()
+            result.append(trimesh.Trimesh(np.asarray(data.vert_properties)[:, :3] * scale + center,
+                                          np.asarray(data.tri_verts), process=False))
+    return result
 
 
 def _correct_filament_vertices(mesh: trimesh.Trimesh, maximum: float, *, control: ExportControl | None = None):
@@ -674,7 +764,9 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
 
     ``pitch`` controls XY material detail, ``layer_height`` controls the stepped
     exterior. Surface paint extends through the entire volume by nearest-face
-    distance, with stable lowest-face-ID tie breaking at equal distances.
+    distance, with stable lowest-face-ID tie breaking at equal distances. Every
+    source part is filled from its own surface only, so colors stop at the wall
+    between touching parts. Where parts overlap, the later one is kept.
     Parts share one centering/grounding translation. No source mesh is mutated.
     ``progress`` receives completed and total layer counts. A JSON audit is
     written alongside the 3MF. This function does not slice or physically print.
@@ -709,12 +801,17 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
     output = Path(path).expanduser().resolve()
     assignments = assign_palette(document, palette_name, mode=mode, recipe_overrides=recipe_overrides)
     control.checkpoint()
-    component_details = []
+    component_details, part_solids = [], []
     surface, source, face_recipes, source_rows = _source_geometry(
-        document, assignments, component_details=component_details, control=control)
-    from layerloom.paint_nearest import NearestTriangles
+        document, assignments, component_details=component_details,
+        part_solids=part_solids, control=control)
+    # A slight overlap is normal in models assembled from several parts.
+    source_overlap = sum(row["volume_mm3"] for row in source_rows) - float(source.volume())
+    if source_overlap <= max(1e-5, float(source.volume()) * 1e-6):
+        source_overlap = 0.0
     control.stage("Building paint search index")
-    nearest = NearestTriangles(surface, control=control)
+    source_parts = SourceParts(surface, part_solids, precision=precision, control=control)
+    part_solids.clear()
     bounds = np.asarray(surface.bounds)
     z0, zmax = bounds[:, 2]
     # Preflight includes unreferenced imported vertices. Source preparation may
@@ -723,9 +820,14 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
     control.checkpoint()
     midpoints = (z0 + np.arange(layers) * layer_height +
                  np.minimum(zmax, z0 + (np.arange(layers) + 1) * layer_height)) / 2
-    retained = _sub_layer_parts(surface, face_recipes, component_details, midpoints,
-                                z0, zmax, layer_height, mode, control=control,
-                                nearest_query=nearest.query)
+    # A part can start exactly at a layer's middle, where the layer is read.
+    # Rounding noise must not decide whether that layer shows it.
+    for detail in component_details:
+        lower = float(detail["mesh"].bounds[0, 2])
+        midpoints[(midpoints < lower) & (midpoints > lower - 1e-6)] = lower
+    retained = _sub_layer_parts(face_recipes, component_details, midpoints,
+                                z0, zmax, layer_height, mode,
+                                source_parts=source_parts, control=control)
     component_details.clear()
     control.retained_triangles = sum(len(part["mesh"].faces) for part in retained)
     control.check_memory(stage="sub-layer geometry")
@@ -738,23 +840,28 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
     sampled_cells = nonempty_layers = 0
     control.stage("Sampling layers")
     resolved_first_layer = None
+    layer_spans = {part["audit"]["layer_index"]: None for part in retained}
+    footprints = {}
     for layer in range(layers):
         control.checkpoint()
         low, high = z0 + layer * layer_height, min(zmax, z0 + (layer + 1) * layer_height)
-        z = (low + high) / 2
+        z = midpoints[layer]
         domain = _layer_domain(source.slice(z), precision=precision, layer_index=layer)
         if not domain.is_empty:
             nonempty_layers += 1
             regions, cells, coverage, overlap, interior_gap, partition_area = _partition_layer(
                 surface, face_recipes, domain, z=z, layer_index=layer, pitch=pitch,
                 origin=bounds[0, :2], precision=precision, interface_offset=interface_offset,
-                source_colors=mode == "source", control=control, nearest_query=nearest.query)
+                source_colors=mode == "source", control=control, source_parts=source_parts)
             if layer == 0 and first_layer_color != 'off':
                 resolved_first_layer = (max(sorted(regions), key=lambda key: regions[key].area)
                                         if first_layer_color == 'auto' else first_layer_color)
                 regions = {resolved_first_layer: domain}
                 coverage = overlap = interior_gap = 0.0
                 partition_area = float(domain.area)
+            if layer in layer_spans:
+                layer_spans[layer] = (low, high)
+                footprints[layer] = shapely.union_all(list(regions.values()))
             sampled_cells += cells
             if sampled_cells > max_cells:
                 raise ValueError("Export exceeded max_cells after splitting disconnected grid pieces")
@@ -775,6 +882,9 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
         if progress is not None:
             progress(layer + 1, layers)
         control.checkpoint()
+    before = sum(len(part["mesh"].faces) for part in retained)
+    retained, lost = _uncovered_pieces(retained, footprints, layer_spans, precision, control=control)
+    control.retained_triangles += sum(len(part["mesh"].faces) for part in retained) - before
     if first_layer_color != 'off':
         first_parts = [part for part in retained if part['audit']['layer_index'] == 0]
         if resolved_first_layer is None and first_parts:
@@ -790,11 +900,18 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
             part['audit']['filament'] = resolved_first_layer
     if not by_filament and not retained:
         raise ValueError("No printable layers were generated")
+    kept = {part["part"] for part in retained} | set(np.flatnonzero(source_parts.printed))
+    too_thin = [source_rows[index]["name"] for index in sorted(lost - kept)]
+    hidden = [row["name"] for index, row in enumerate(source_rows) if index not in kept | lost]
+    if hidden:
+        raise ValueError(f"{', '.join(hidden)}: this would disappear, because parts later in the list cover it "
+                         "completely. Separate the parts, or put the one you want to see last in the source "
+                         "file. No output was written.")
 
     source_volume = float(source.volume())
     # Source topology and the search index are no longer needed. Releasing
     # them before the largest final unions keeps these phases from overlapping.
-    del surface, source, face_recipes, nearest, midpoints
+    del surface, source, face_recipes, source_parts, midpoints
     control.release_source_working_memory()
 
     items, material_rows, final_solids = [], [], []
@@ -882,10 +999,12 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
         "output_bounds_mm": output_bounds.tolist(),
         "shared_translation_mm": translation.tolist(), "slicer_plate_translation_mm": [128, 128, 0],
         "source_volume_mm3": source_volume, "sampled_volume_mm3": sampled_volume,
+        "source_overlap_mm3": source_overlap, "source_overlap_policy": "the part later in the list wins",
         "midpoint_source_volume_mm3": midpoint_source_volume,
         "layer_sampled_volume_mm3": layer_sampled_volume,
         "retained_sub_layer_volume_mm3": retained_volume,
         "retained_sub_layer_parts": retained_rows,
+        "parts_too_thin_to_print": too_thin,
         "boundary_snap_volume_change_mm3": layer_sampled_volume - midpoint_source_volume,
         "output_volume_mm3": output_volume,
         "relative_volume_change": (output_volume - source_volume) / source_volume,
@@ -901,7 +1020,8 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
             "Exterior sampled at layer midpoints; this is layer-stepped geometry.",
             "Full-depth nearest-surface paint; no shell/core thickness control.",
             "Paint boundaries are limited by source triangles and XY pitch.",
-            "Material interfaces use the reported tiny priority offset to avoid point/edge contacts.",
+            "Material interfaces use the reported tiny priority offset to avoid point/edge contacts; "
+            "color specks thinner than that offset join their neighbors.",
             "Positive objects missed by midpoint sampling are retained separately, with one interior paint sample per layer piece.",
             "Thin features within a larger connected object still follow midpoint sampling.",
             "Use this layer height for first and subsequent slicer layers; disable adaptive layers.",
@@ -911,6 +1031,15 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
     report_path = output.with_suffix(".paint-report.json")
     report["report_path"] = str(report_path)
     report["report_written"] = True
+    warnings = []
+    if source_overlap:
+        warnings.append(f"Some parts overlap ({source_overlap:.2g} mm³ in total). Where they do, the part "
+                        "later in the list was kept, as slicers do.")
+    if too_thin:
+        warnings.append(f"Left out: {', '.join(too_thin)}. Too thin for {layer_height:g} mm layers and inside "
+                        "other parts. A smaller layer height would show it.")
+    if warnings:
+        report["warnings"] = warnings
     # The streaming writer only needs plain arrays. Release validation-only
     # solids and cached mesh properties before serializing millions of faces.
     final_solids.clear()
@@ -942,7 +1071,8 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
         control.checkpoint()
         published = publish_file(staged, output, allow_new_name=True)
         note = new_name_note(output, published)
-        warnings = [note] if note else []
+        if note:
+            warnings.insert(0, note)
         try:
             if note:
                 report_path = published.with_suffix(".paint-report.json")

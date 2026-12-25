@@ -5461,6 +5461,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
                 self._error("Weave", f"Failed to write temp labeled 3MF:\n{e}")
                 return
             self._preweave_pat_audit(tmp_out, "[pre-weave PAT check]")
+            self._weave_warnings = []  # Filled in by weavers that report some.
             woven = self._run_weave_subprocess(
                 tmp_out,
                 step=self.layer_height_spin.value(),
@@ -5469,14 +5470,17 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             )
         if not (woven and os.path.exists(woven)):
             return
+        warnings = list(self._weave_warnings)
         note = new_name_note(final_woven_path, woven)
-        if note:
-            _log("WARN", f"[weave] {note}")
+        if note and note not in warnings:
+            warnings.insert(0, note)
+        for warning in warnings:
+            _log("WARN", f"[weave] {warning}")
         completion_hook = getattr(self, "_on_weave_complete", None)
         if completion_hook is not None:
-            completion_hook(woven, [note]) if note else completion_hook(woven)
-        elif note:
-            self._warn("Saved under a new name", note)
+            completion_hook(woven, warnings) if warnings else completion_hook(woven)
+        elif warnings:
+            self._warn("Weave complete", "\n\n".join(warnings))
         is_large_woven, woven_reason, _woven_info = _large_3mf_reason(woven)
         if is_large_woven:
             _log("WARN", f"[weave] large woven file entering auto-preview safe mode: {woven_reason}")

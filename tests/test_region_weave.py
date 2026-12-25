@@ -101,12 +101,28 @@ def test_cavity_and_disconnected_thin_solid_are_retained(tmp_path):
     assert np.ptp(yellow.vertices[:,2])==pytest.approx(.1,abs=1e-6)
 
 
-def test_overlapping_source_solids_are_rejected(tmp_path):
-    a=trimesh.creation.box(); b=a.copy(); b.apply_translation([.25,.25,.25])
+def test_overlapping_source_solids_keep_the_later_part_and_say_so(tmp_path,monkeypatch,capsys):
+    from layerloom import publish, region_weave
+    a=trimesh.creation.box([2,2,2]); b=a.copy(); b.apply_translation([.5,.5,.5])
     src=tmp_path/'overlap.3mf'
     write_basic_3mf([('a__PAT_c__',a),('b__PAT_m__',b)],str(src))
-    supported,reason=source_status(src)
-    assert not supported and 'overlap' in reason.lower()
+    assert source_status(src)==(True,None)
+    out=tmp_path/'woven.3mf'
+    report=weave_regions(src,out,layer_height=.5)
+    volumes={row['token']:row['volume_mm3'] for row in report['filaments']}
+    assert volumes['m']==pytest.approx(8,abs=.05) and volumes['c']==pytest.approx(8-1.5**3,abs=.05)
+    assert len(report['warnings'])==1 and 'overlap' in report['warnings'][0]
+    # The window needs both notes when the older weave is locked as well.
+    replace=os.replace
+    def locked(source,target):
+        if Path(target)==out: raise PermissionError('open in the slicer')
+        return replace(source,target)
+    monkeypatch.setattr(publish,'RETRY_DELAYS',())
+    monkeypatch.setattr(os,'replace',locked)
+    assert region_weave.main([str(src),'--out',str(out),'--layer-height','.5'])==0
+    result=json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert result['output'].endswith('woven (2).3mf')
+    assert 'could not be replaced' in result['warnings'][0] and 'overlap' in result['warnings'][1]
 
 
 def test_failed_saved_geometry_validation_does_not_replace_output(tmp_path,monkeypatch):

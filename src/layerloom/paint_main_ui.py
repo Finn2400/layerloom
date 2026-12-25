@@ -383,9 +383,11 @@ class PaintWorkspaceHostMixin:
             # The worker names the file it really wrote. An older file that was
             # locked by a slicer still exists under the requested name.
             try:
-                output_path = json.loads(proc.stdout.strip().splitlines()[-1])["output"]
+                result = json.loads(proc.stdout.strip().splitlines()[-1])
+                output_path = result["output"]
             except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
                 raise RuntimeError("The weaving worker did not report its output file.") from exc
+            self._weave_warnings = list(result.get("warnings", []))
             if not Path(output_path).is_file():
                 raise RuntimeError("No validated output was produced.")
             self._region_woven_preview_pending = True

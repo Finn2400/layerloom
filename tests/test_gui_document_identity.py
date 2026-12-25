@@ -232,3 +232,16 @@ def test_weave_uses_chosen_filename_and_changes_identity_only_on_success(documen
     assert not window.errors
     assert window.document_path == str(expected)
     assert window.title.endswith(expected.name)
+
+    def produce_note(*args, **kwargs):
+        window._weave_warnings = ["Some parts overlap."]
+        return produce_output(*args, **kwargs)
+
+    completed = []
+    window._on_weave_complete = lambda path, warnings=(): completed.append((path, list(warnings)))
+    window._confirm = lambda *args: True
+    window._run_weave_subprocess = produce_note
+    window._on_weave()
+    window._run_weave_subprocess = produce_output
+    window._on_weave()  # An earlier note must not come back.
+    assert [notes for _, notes in completed] == [["Some parts overlap."], []]
