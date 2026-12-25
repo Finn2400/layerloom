@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import shutil
+import tempfile
 
 from layerloom.contour_options import ContourOptions
 from layerloom.runtime import worker_command
@@ -35,13 +37,15 @@ def contour_command(input_path: str, output_path: str, *, step: float,
 def create_contour_dialog(parent=None):
     # Keep CLI imports independent of optional Qt packages.
     from qtpy import QtCore, QtWidgets
+    from layerloom.display_scale import fit_to_screen
 
     class ContourWeaveDialog(QtWidgets.QDialog):
         def __init__(self):
             super().__init__(parent)
             self.setWindowTitle("Layer-contour weave — experimental")
-            self.resize(700, 670)
+            fit_to_screen(self, 700, 670)
             self.process = None
+            self.run_scratch = None
             QtWidgets.QApplication.instance().aboutToQuit.connect(self.shutdown)
             self.cancelled = False
             self.output_path = None
@@ -130,19 +134,25 @@ def create_contour_dialog(parent=None):
                 if not self.input.text().strip() or not Path(source).is_file():
                     raise ValueError("Choose an existing prepared 3MF")
                 if not self.output.text().strip():raise ValueError("Choose an output 3MF")
+                scratch = Path(self.scratch.text().strip() or Path(output).parent)
+                scratch.mkdir(parents=True, exist_ok=True)
+                # Windows can only stop the worker by force. It cannot clean up then, so this window does.
+                self.run_scratch = tempfile.mkdtemp(prefix="layerloom_run_", dir=scratch)
                 options = ContourOptions(
                     xy_tolerance_mm=self.tolerance.value(),
                     first_layer_height=None if self.same_first.isChecked() else self.first.value(),
                     memory_budget_mib=self.memory.value(),
-                    scratch_dir=self.scratch.text().strip() or None,
+                    scratch_dir=self.run_scratch,
                 )
                 args = contour_command(source, output, step=self.layer.value(),
                                        first_layer_color=self.base_color.currentText(), options=options)
                 if Path(output).exists():
                     choice = QtWidgets.QMessageBox.question(self, "Replace output?", f"Replace {output}?",
                         QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
-                    if choice != QtWidgets.QMessageBox.Yes:return
+                    if choice != QtWidgets.QMessageBox.Yes:
+                        self.remove_scratch(); return
             except Exception as exc:
+                self.remove_scratch()
                 QtWidgets.QMessageBox.warning(self, "Cannot start weave", str(exc)); return
             self.output_path = output; self.cancelled = False; self._pending = ""
             self.log.clear(); self.settings.setEnabled(False); self.run_button.setEnabled(False)
@@ -190,13 +200,20 @@ def create_contour_dialog(parent=None):
             process.finished.connect(timer.stop)
             timer.start(5000)
 
+        def remove_scratch(self):
+            if self.run_scratch is not None:
+                shutil.rmtree(self.run_scratch, ignore_errors=True)
+                self.run_scratch = None
+
         def process_error(self, error):
             if error==QtCore.QProcess.FailedToStart:
+                self.remove_scratch()
                 self.status.setText("Could not start weaving: " + self.process.errorString())
                 self.settings.setEnabled(True); self.run_button.setEnabled(True)
                 self.cancel_button.setEnabled(False); self.progress.setRange(0,100); self.progress.setValue(0)
 
         def finished(self, code, status):
+            self.remove_scratch()
             self.drain_output()
             if self._pending:self.log.appendPlainText(self._pending);self._pending=""
             self.settings.setEnabled(True);self.run_button.setEnabled(True);self.cancel_button.setEnabled(False)
