@@ -33,7 +33,7 @@ def _worker_prefix() -> list[str]:
 
     executable = Path(sys.executable).resolve()
     if executable.name.lower() in {"layerloom-worker", "layerloom-worker.exe"}:
-        # A worker launching its final bake must use its own collected runtime.
+        # A worker that starts another one must use its own collected runtime.
         return [str(executable)]
     if sys.platform == "darwin":
         worker = executable.parent.parent / "Helpers" / "LayerLoomWorker.app" / "Contents" / "MacOS" / "layerloom-worker"

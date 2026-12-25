@@ -7,8 +7,9 @@ layerloom.export
 
 Writers in this module:
   • write_basic_3mf(...)      - legacy one-object-per-mesh export
-  • write_safe_assembly_3mf(...) - sharded production-extension export used by
-                                   the v58 fine-layer weave path
+  • write_metadata_assembly_3mf(...) - named meshes with notes in one assembly
+  • write_orca_multipart_3mf(...) - one Orca object whose parts are filaments
+  • write_safe_assembly_3mf(...) - sharded production-extension export
 """
 
 from __future__ import annotations
@@ -29,8 +30,10 @@ from xml.sax.saxutils import quoteattr
 import trimesh
 
 try:
+    from layerloom.mesh_xml import Entries, point_entries, triangle_entries, write_model
     from layerloom.tokens import COLOR_OBJECT_LABELS, TOKEN_HEX
 except Exception:
+    from mesh_xml import Entries, point_entries, triangle_entries, write_model
     from tokens import COLOR_OBJECT_LABELS, TOKEN_HEX
 
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
@@ -167,10 +170,12 @@ def _xml_bytes(root: ET.Element) -> bytes:
 
 
 def _append_mesh_object(resources: ET.Element,
+                        lists: Dict[ET.Element, Entries],
                         object_id: int,
                         name: str,
                         mesh: trimesh.Trimesh,
                         metadata: Optional[Dict[str, str]] = None) -> ET.Element:
+    """Add an object to the tree, and its points and triangles to ``lists`` for ``write_model``."""
     obj_el = ET.SubElement(
         resources,
         M("object"),
@@ -181,19 +186,8 @@ def _append_mesh_object(resources: ET.Element,
         _add_metadatagroup(obj_el, metadata)
 
     mesh_el = ET.SubElement(obj_el, M("mesh"))
-    vs_el = ET.SubElement(mesh_el, M("vertices"))
-    for x, y, z in np.asarray(mesh.vertices):
-        v = ET.SubElement(vs_el, M("vertex"))
-        v.set("x", f"{float(x):.9f}")
-        v.set("y", f"{float(y):.9f}")
-        v.set("z", f"{float(z):.9f}")
-
-    fs_el = ET.SubElement(mesh_el, M("triangles"))
-    for a, b, c in np.asarray(mesh.faces):
-        f = ET.SubElement(fs_el, M("triangle"))
-        f.set("v1", str(int(a)))
-        f.set("v2", str(int(b)))
-        f.set("v3", str(int(c)))
+    lists[ET.SubElement(mesh_el, M("vertices"))] = point_entries(mesh.vertices)
+    lists[ET.SubElement(mesh_el, M("triangles"))] = triangle_entries(mesh.faces)
     return obj_el
 
 
@@ -274,17 +268,18 @@ def write_basic_3mf(
     if not items:
         raise ValueError("No meshes provided to export.")
 
-    title = title or out_path.split("/")[-1].replace(".3mf", "")
+    title = title or os.path.splitext(os.path.basename(out_path))[0]
     root = ET.Element(M("model"), {"unit": "millimeter", f"{{{XML_NS}}}lang": "en-US"})
     ET.SubElement(root, M("metadata"), {"name": "Title"}).text = title
     resources = ET.SubElement(root, M("resources"))
     build = ET.SubElement(root, M("build"))
 
+    lists: Dict[ET.Element, Entries] = {}
     obj_id = 1
     for label, mesh in items:
         if not isinstance(mesh, trimesh.Trimesh) or mesh.faces.size == 0:
             continue
-        _append_mesh_object(resources, obj_id, label, mesh, metadata={})
+        _append_mesh_object(resources, lists, obj_id, label, mesh, metadata={})
         ET.SubElement(
             build,
             M("item"),
@@ -292,11 +287,10 @@ def write_basic_3mf(
         )
         obj_id += 1
 
-    xml_bytes = _xml_bytes(root)
     with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml", _content_types_xml())
         z.writestr("_rels/.rels", _rels_root_xml())
-        z.writestr("3D/3dmodel.model", xml_bytes)
+        write_model(z, "3D/3dmodel.model", root, lists)
 
     _print_status(f"[export] wrote {obj_id - 1} object(s) → {out_path}")
 
@@ -382,12 +376,14 @@ def write_metadata_assembly_3mf(
 
     next_id = 2 if base_material_id is not None else 1
     leaf_ids: List[int] = []
+    lists: Dict[ET.Element, Entries] = {}
     for spec in specs:
         object_id = next_id
         next_id += 1
         leaf_ids.append(object_id)
         obj_el = _append_mesh_object(
             resources,
+            lists,
             object_id,
             spec.label,
             spec.mesh,
@@ -418,131 +414,9 @@ def write_metadata_assembly_3mf(
     with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml", _content_types_xml())
         z.writestr("_rels/.rels", _rels_root_xml())
-        z.writestr("3D/3dmodel.model", _xml_bytes(root))
+        write_model(z, "3D/3dmodel.model", root, lists)
 
-    print(f"[export] wrote {len(specs)} metadata object(s) → {out_path}")
-
-
-def _display_hex(value: object) -> Optional[str]:
-    """
-    Normalize a 3MF base-material display color to ``#RRGGBBFF``.
-    """
-    raw = str(value or "").strip().lstrip("#")
-    if len(raw) == 8:
-        raw = raw[:6]
-    if len(raw) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in raw):
-        return None
-    return f"#{raw.upper()}FF"
-
-
-def write_metadata_assembly_3mf(
-    items: Sequence[LeafMeshSpec | Tuple[str, trimesh.Trimesh, Dict[str, str]]],
-    out_path: str,
-    *,
-    title: Optional[str] = None,
-    validate_solids: bool = False,
-    include_display_colors: bool = True,
-) -> None:
-    """
-    Write one named, metadata-bearing mesh object per input and expose them
-    through a single top-level assembly.
-
-    ``source_hex`` metadata is also emitted as a 3MF base material when
-    ``include_display_colors`` is true.  The metadata remains authoritative for
-    LayerLoom palette assignment; the base material simply makes source files
-    easier to inspect in ordinary 3MF viewers and slicers.
-    """
-    if not items:
-        raise ValueError("No meshes provided to export.")
-
-    specs: List[LeafMeshSpec] = []
-    for item in items:
-        if isinstance(item, LeafMeshSpec):
-            spec = item
-        else:
-            label, mesh, metadata = item
-            spec = LeafMeshSpec(str(label), mesh, dict(metadata))
-        if not isinstance(spec.mesh, trimesh.Trimesh) or spec.mesh.faces.size == 0:
-            continue
-        solid = (
-            _validated_volume_mesh(spec.mesh, label=spec.label)
-            if validate_solids
-            else _copy_mesh(spec.mesh)
-        )
-        specs.append(LeafMeshSpec(spec.label, solid, dict(spec.metadata)))
-
-    if not specs:
-        raise ValueError("No non-empty meshes provided to export.")
-
-    resolved_title = title or os.path.splitext(os.path.basename(out_path))[0]
-    root = ET.Element(M("model"), {"unit": "millimeter", f"{{{XML_NS}}}lang": "en-US"})
-    ET.SubElement(root, M("metadata"), {"name": "Title"}).text = resolved_title
-    resources = ET.SubElement(root, M("resources"))
-    build = ET.SubElement(root, M("build"))
-
-    color_to_index: Dict[str, int] = {}
-    base_material_id: Optional[int] = None
-    if include_display_colors:
-        display_colors = []
-        for spec in specs:
-            display = _display_hex(spec.metadata.get("source_hex"))
-            if display and display not in color_to_index:
-                color_to_index[display] = len(display_colors)
-                display_colors.append(display)
-        if display_colors:
-            base_material_id = 1
-            bases = ET.SubElement(resources, M("basematerials"), {"id": str(base_material_id)})
-            for display in display_colors:
-                ET.SubElement(
-                    bases,
-                    M("base"),
-                    {
-                        "name": display[:7],
-                        "displaycolor": display,
-                    },
-                )
-
-    next_id = 2 if base_material_id is not None else 1
-    leaf_ids: List[int] = []
-    for spec in specs:
-        object_id = next_id
-        next_id += 1
-        leaf_ids.append(object_id)
-        obj_el = _append_mesh_object(
-            resources,
-            object_id,
-            spec.label,
-            spec.mesh,
-            metadata=spec.metadata,
-        )
-        if base_material_id is not None:
-            display = _display_hex(spec.metadata.get("source_hex"))
-            if display in color_to_index:
-                obj_el.set("pid", str(base_material_id))
-                obj_el.set("pindex", str(color_to_index[display]))
-
-    assembly_id = next_id
-    assembly = ET.SubElement(
-        resources,
-        M("object"),
-        {"id": str(assembly_id), "type": "model", "name": resolved_title},
-    )
-    _add_name_metadata(assembly, resolved_title)
-    components = ET.SubElement(assembly, M("components"))
-    for object_id in leaf_ids:
-        ET.SubElement(components, M("component"), {"objectid": str(object_id)})
-    ET.SubElement(
-        build,
-        M("item"),
-        {"objectid": str(assembly_id), "partnumber": resolved_title},
-    )
-
-    with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml", _content_types_xml())
-        z.writestr("_rels/.rels", _rels_root_xml())
-        z.writestr("3D/3dmodel.model", _xml_bytes(root))
-
-    print(f"[export] wrote {len(specs)} metadata object(s) → {out_path}")
+    _print_status(f"[export] wrote {len(specs)} metadata object(s) → {out_path}")
 
 
 def _orca_transform_3mf(x: float, y: float, z: float) -> str:
@@ -828,6 +702,7 @@ def write_safe_assembly_3mf(
         "[Content_Types].xml": _content_types_xml(),
         "_rels/.rels": _rels_root_xml(),
     }
+    child_models: Dict[str, Tuple[ET.Element, Dict[ET.Element, Entries]]] = {}
     child_targets: List[str] = []
     shard_count_by_group: Dict[str, int] = {}
     total_leaf_count = 0
@@ -888,13 +763,14 @@ def write_safe_assembly_3mf(
             child_resources = ET.SubElement(child_model, M("resources"))
 
             leaf_object_ids: List[int] = []
+            lists: Dict[ET.Element, Entries] = {}
             object_id = 1
             for spec in shard_specs:
-                _append_mesh_object(child_resources, object_id, spec.label, spec.mesh, spec.metadata)
+                _append_mesh_object(child_resources, lists, object_id, spec.label, spec.mesh, spec.metadata)
                 leaf_object_ids.append(object_id)
                 object_id += 1
 
-            zip_entries[child_zip_path] = _xml_bytes(child_model)
+            child_models[child_zip_path] = child_model, lists
 
             for local_leaf_index, leaf_object_id in enumerate(leaf_object_ids, start=1):
                 ET.SubElement(
@@ -953,6 +829,8 @@ def write_safe_assembly_3mf(
     with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for name, data in zip_entries.items():
             zf.writestr(name, data)
+        for name, (model, lists) in child_models.items():
+            write_model(zf, name, model, lists)
 
     _print_status(
         f"[export] wrote safe assembly 3MF → {out_path} "

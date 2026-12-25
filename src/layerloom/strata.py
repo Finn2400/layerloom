@@ -191,14 +191,36 @@ def _repair_band_volume(source_mesh: trimesh.Trimesh,
     return band
 
 
+def _face_heights(mesh: trimesh.Trimesh) -> Tuple[np.ndarray, np.ndarray]:
+    """The lowest and highest Z of every triangle."""
+    z = np.asarray(mesh.vertices)[:, 2][np.asarray(mesh.faces)]
+    return z.min(axis=1), z.max(axis=1)
+
+
+def _faces_near(mesh: trimesh.Trimesh,
+                heights: Tuple[np.ndarray, np.ndarray],
+                zL: float,
+                zU: float) -> trimesh.Trimesh:
+    """
+    The triangles that touch a band, in their old order. A cut through them is
+    the same as one through the whole mesh, however large that is.
+    """
+    low, high = heights
+    faces = np.asarray(mesh.faces)[(high >= zL - 1e-6) & (low <= zU + 1e-6)]
+    used, corners = np.unique(faces, return_inverse=True)
+    return trimesh.Trimesh(vertices=np.asarray(mesh.vertices)[used], faces=corners.reshape(-1, 3), process=False)
+
+
 def _slice_between(mesh: trimesh.Trimesh,
                    zL: float,
                    zU: float,
                    *,
-                   z_gap: float) -> Optional[trimesh.Trimesh]:
+                   z_gap: float,
+                   heights: Optional[Tuple[np.ndarray, np.ndarray]] = None) -> Optional[trimesh.Trimesh]:
     """
     Slice a mesh between two absolute Z planes, with a small gap deducted from
-    both ends to avoid coincident caps.
+    both ends to avoid coincident caps. ``heights`` are its ``_face_heights``,
+    which callers that cut many bands work out once.
     """
     zL_eff = zL + 0.5 * z_gap
     zU_eff = zU - 0.5 * z_gap
@@ -207,7 +229,8 @@ def _slice_between(mesh: trimesh.Trimesh,
 
     band = None
     try:
-        part = mesh.slice_plane([0, 0, zL_eff], [0, 0, 1], cap=True)
+        part = _faces_near(mesh, heights or _face_heights(mesh), zL_eff, zU_eff)
+        part = part.slice_plane([0, 0, zL_eff], [0, 0, 1], cap=True)
         if isinstance(part, trimesh.Trimesh) and part.faces.size > 0:
             part = part.slice_plane([0, 0, zU_eff], [0, 0, -1], cap=True)
             if isinstance(part, trimesh.Trimesh) and part.faces.size > 0:
@@ -319,6 +342,7 @@ def slice_repeating_runs(mesh: trimesh.Trimesh,
     k_max = math.ceil((maxz - z0) / step) - 1
     cycle_min = math.floor(k_min / cycle_len) - 1
     cycle_max = math.floor(k_max / cycle_len) + 1
+    heights = _face_heights(mesh)
 
     out: List[Tuple[str, trimesh.Trimesh, int, int]] = []
     for cycle in range(cycle_min, cycle_max + 1):
@@ -333,6 +357,7 @@ def slice_repeating_runs(mesh: trimesh.Trimesh,
                 z0 + seg_start * step,
                 z0 + seg_end * step,
                 z_gap=z_gap,
+                heights=heights,
             )
             if band is None:
                 continue
@@ -380,9 +405,10 @@ def slice_repeating(mesh: trimesh.Trimesh,
     k_max = math.ceil((maxz - z0) / step) - 1
 
     bands: List[List[trimesh.Trimesh]] = [[] for _ in range(groups)]
+    heights = _face_heights(mesh)
 
     for k in range(k_min, k_max + 1):
-        band = _slice_between(mesh, z0 + k * step, z0 + (k + 1) * step, z_gap=z_gap)
+        band = _slice_between(mesh, z0 + k * step, z0 + (k + 1) * step, z_gap=z_gap, heights=heights)
         if band is None:
             continue
 

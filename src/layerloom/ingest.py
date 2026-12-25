@@ -8,19 +8,19 @@
 #
 
 from __future__ import annotations
-import os, glob, zipfile, re
+import os, glob, tempfile, zipfile
 import xml.etree.ElementTree as ET
 from typing import List, Tuple, Optional, Iterable
 import numpy as np
 import trimesh
 try:
     from layerloom.mesh_xml import Mesh, read_model, read_outline
-    from layerloom.normalize_3mf_import import normalize_3mf_path
+    from layerloom.normalize_3mf_import import normalize_3mf_import
     from layerloom.transform_3mf import _parse_tf_3mf
     from layerloom.tokens import PAT_TAG_RE
 except Exception:
     from mesh_xml import Mesh, read_model, read_outline
-    from normalize_3mf_import import normalize_3mf_path
+    from normalize_3mf_import import normalize_3mf_import
     from transform_3mf import _parse_tf_3mf
     from tokens import PAT_TAG_RE
 
@@ -208,9 +208,9 @@ def read_parts(inputs: List[str]) -> List[Part]:
     onlymeshes = [p for p in paths if _is_mesh_path(p)]
 
     if len(paths) == 1 and only3mf:
-        p = only3mf[0]
-        normalized = normalize_3mf_path(p)
-        return _extract_meshes_from_3mf(normalized)
+        with tempfile.TemporaryDirectory(prefix="layerloom_read_") as folder:
+            normalized = normalize_3mf_import(only3mf[0], cache_dir=folder).normalized_path
+            return _extract_meshes_from_3mf(normalized)
 
     if not onlymeshes:
         raise ValueError("no mesh files found (expected .stl/.obj/.ply)")

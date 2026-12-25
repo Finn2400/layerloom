@@ -272,7 +272,7 @@ class PaintWorkspaceHostMixin:
             # Printable exports use one component assembly. Flatten only the
             # disposable preview so Arrange can identify the individual parts.
             from .normalize_3mf_import import normalize_3mf_import
-            path = self._stamp_for_preview(normalize_3mf_import(path).normalized_path)
+            path = self._stamp_for_preview(normalize_3mf_import(path, cache_dir=self._temp_dir).normalized_path)
             self._region_woven_preview_pending = False
         # Conversion/normalization must succeed before replacing a shared model.
         if getattr(self, "_opening_region_model", False):

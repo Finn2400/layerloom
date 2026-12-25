@@ -382,8 +382,8 @@ def count_entries(element: ET.Element | None, lists: dict[ET.Element, Entries]) 
 
 def write_model(package: zipfile.ZipFile, name: str, root: ET.Element, lists: dict[ET.Element, Entries]) -> None:
     """Write a model file into a 3MF package, with the given entries at the start of their lists."""
-    # Slicers compare whole tag names, so the core ones must not get a prefix. ElementTree keeps
-    # its prefixes in a table for the whole program, which other files may have changed.
+    # OrcaSlicer compares whole tag names, so the core ones must not get a prefix. ElementTree
+    # keeps its prefixes in a table for the whole program, which other files may have changed.
     ET.register_namespace("", CORE)
     texts = {element: element.text for element in lists}
     try:

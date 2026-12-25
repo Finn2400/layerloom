@@ -536,11 +536,11 @@ def _flatten_parts(
 def _leaf_arrays(models, member: str, oid: str, tf12: List[float]) -> Tuple[np.ndarray, np.ndarray]:
     """Placed points and triangles of one stored mesh, in millimeters."""
     mesh = models[member]["meshes"][oid]
-    points = (mesh.vertices * models[member]["unit_scale_mm"]).astype(np.float32).astype(np.float64)
+    points = mesh.vertices * models[member]["unit_scale_mm"]
     faces = mesh.triangles
     if len(faces) and not 0 <= faces.min() <= faces.max() < len(points):
         raise RuntimeError(f"Object {oid} in {member} has a triangle without all of its corners.")
-    if not np.isfinite(points).all():
+    if not (np.abs(points) <= np.finfo(np.float32).max).all():  # Slicers cannot hold larger numbers.
         raise RuntimeError(f"Object {oid} in {member} has a point without a usable position.")
     matrix = np.asarray(tf12, dtype=np.float64).reshape(4, 3)
     if np.linalg.det(matrix[:3]) < 0:
@@ -711,7 +711,3 @@ def normalize_3mf_import(path: str, *, cache_dir: str | None = None) -> Normaliz
         for part in parts
     ]
     return NormalizedImportResult(out_path, records, warnings)
-
-
-def normalize_3mf_path(path: str) -> str:
-    return normalize_3mf_import(path).normalized_path

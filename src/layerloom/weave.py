@@ -7,16 +7,15 @@ layerloom.weave
 High-level pipeline for LayerLoom.
 
 This script performs the following steps:
-  1. Detects whether the input 3MF file is baked.
-  2. If unbaked, runs the internal baking routine automatically.
-  3. Displays a weaving quote and begins the slicing process.
-  4. Slices each baked part into Z-bands according to its LayerLoom pattern.
-  5. Groups and merges all slices by color.
-  6. Writes a grouped temporary 3MF, bakes it, and exports a final woven 3MF.
+  1. Reads the input 3MF, whichever program saved it, into plain placed parts.
+  2. Displays a weaving quote and begins the slicing process.
+  3. Slices each part into Z-bands according to its LayerLoom pattern.
+  4. Groups and merges all slices by color.
+  5. Writes the woven 3MF.
 
 Robust mapping:
-  • Captures PAT tokens from the *original* input XML (before baking) and
-    uses that as a fallback if the bake step drops labels/partnumbers.
+  • Captures PAT tokens from the *original* input XML and uses that as a
+    fallback if reading the parts drops labels/partnumbers.
   • Accepts LayerLoom tokens; sanitizes to the supported token alphabet.
 
 Defaults
@@ -37,13 +36,11 @@ import sys
 import time
 import argparse
 import tempfile
-import numpy as np
-import subprocess
 import random
 import zipfile
 import xml.etree.ElementTree as ET
-from typing import Dict, Tuple, List
-from collections import Counter, defaultdict
+from typing import Dict, Tuple
+from collections import defaultdict
 
 from layerloom.contour_options import ContourOptions, add_contour_arguments, contour_options_from_args
 from layerloom.ingest import read_parts
@@ -52,8 +49,8 @@ from layerloom.normalize_3mf_import import normalize_3mf_import
 from layerloom.strata import slice_interval, slice_repeating
 from layerloom.group_by_color import group_by_color, write_color_stls
 from layerloom.export import write_basic_3mf
+from layerloom.publish import new_name_note, publish_file, staging_path
 from layerloom.tokens import NO_WEAVE_TAG_RE, PAT_TAG_RE, TOKEN_ALPHABET, sanitize_token_run
-from layerloom.runtime import log_worker_result, worker_command, worker_process_options
 
 # ---------------------------------------------------------------------
 # Literary intro
@@ -358,16 +355,16 @@ def choose_first_layer_token(
 
 
 # ---------------------------------------------------------------------
-# Baking helper
+# Reading and writing helpers
 # ---------------------------------------------------------------------
 
-def _auto_bake_if_needed(in_path: str, verbose: bool = True) -> str:
+def _normalized_input(in_path: str, folder: str, verbose: bool = True) -> str:
     """
-    Normalize any incoming 3MF into a generic LayerLoom-editable 3MF.
+    Normalize any incoming 3MF into a generic LayerLoom-editable 3MF in ``folder``.
     This accepts vendor-saved packages and also acts as a no-op for already
     normalized inputs.
     """
-    result = normalize_3mf_import(in_path)
+    result = normalize_3mf_import(in_path, cache_dir=folder)
     if verbose:
         if result.normalized_path == os.path.abspath(in_path):
             print(f"[import] using already-normalized 3MF → {os.path.basename(in_path)}")
@@ -378,6 +375,17 @@ def _auto_bake_if_needed(in_path: str, verbose: bool = True) -> str:
         if len(result.warnings) > 8:
             print(f"[import warn] … {len(result.warnings) - 8} additional warning(s)")
     return result.normalized_path
+
+
+def _save_woven(parts: list, woven_path: str) -> str:
+    """Write the finished file and return where it is: beside ``woven_path`` if that is locked."""
+    os.makedirs(os.path.dirname(os.path.abspath(woven_path)), exist_ok=True)
+    staged = staging_path(woven_path)
+    try:
+        write_basic_3mf(parts, str(staged), title=os.path.splitext(os.path.basename(woven_path))[0])
+        return str(publish_file(staged, woven_path, allow_new_name=True))
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------
@@ -395,7 +403,11 @@ def weave_pipeline(
     options: ContourOptions | None = None,
     weave_mode: str = "legacy",
 ) -> dict | None:
-    """Execute the full LayerLoom color grouping workflow."""
+    """Execute the full LayerLoom color grouping workflow.
+
+    The result holds the written file's path as ``output_path``, or is the
+    report of the experimental layer-contour mode.
+    """
     _configure_safe_stdout()
     if weave_mode not in {"legacy", "layer-contour"}:
         raise ValueError(f"Unknown weaving mode: {weave_mode}")
@@ -420,10 +432,10 @@ def weave_pipeline(
     # 1. Display weaving intro (always shown)
     print_intro()
 
-    # 2. Build a name→token map from the *original* file BEFORE baking.
+    # 2. Build a name→token map from the *original* file.
     _section("Scanning input for PAT tokens")
     pre_map = build_name_token_map(input_path)
-    print(f"[map] pre-bake XML-derived token entries: {len(pre_map)}")
+    print(f"[map] XML-derived token entries: {len(pre_map)}")
     if verbose and pre_map:
         shown = 0
         for k, (tok, src) in pre_map.items():
@@ -432,14 +444,12 @@ def weave_pipeline(
             if shown >= 6:
                 break
 
-    # 3. Bake if necessary
-    baked_path = _auto_bake_if_needed(input_path, verbose=verbose)
-
-    # 4. Load baked parts
+    # 3-4. Load the placed parts, whichever program saved the file
     _section("Loading geometry")
     t0 = time.time()
-    parts = read_parts([baked_path])
-    print(f"[load] read {len(parts)} part(s) from {os.path.basename(baked_path)}")
+    with tempfile.TemporaryDirectory(prefix="layerloom_weave_") as folder:
+        parts = read_parts([_normalized_input(input_path, folder, verbose=verbose)])
+    print(f"[load] read {len(parts)} part(s) from {os.path.basename(input_path)}")
     print(f"[timing] geometry loaded in {time.time() - t0:.2f}s")
     if not parts:
         raise ValueError("No mesh parts found in normalized input")
@@ -522,49 +532,25 @@ def weave_pipeline(
     if not output_parts:
         raise RuntimeError("LayerLoom produced no output parts")
 
-    # 8. Write grouped 3MF and final-bake it from a run-private workspace.
-    # A deterministic file in the global temp directory allowed simultaneous
-    # weaves of same-named inputs to overwrite one another mid-read.
-    _section("Exporting grouped 3MF")
-    with tempfile.TemporaryDirectory(prefix="layerloom_weave_") as work_dir:
-        grouped_tmp = os.path.join(work_dir, "grouped.3mf")
-        write_basic_3mf(output_parts, grouped_tmp, title="LayerLoom Grouped Output")
-        print(f"[export] grouped file written → {grouped_tmp}")
+    # 8. Write the woven 3MF
+    _section("Exporting woven 3MF")
+    woven_path = output_path or os.path.splitext(input_path)[0] + "_woven.3mf"
+    saved_path = _save_woven(output_parts, woven_path)
+    note = new_name_note(woven_path, saved_path)
+    if note:
+        print(f"[export] {note}")
+    print(f"[export] woven file written → {saved_path}")
 
-        # 9. Final bake → woven output
-        _section("Final baking")
-
-        if output_path:
-            woven_path = output_path
-        else:
-            woven_name = os.path.splitext(os.path.basename(input_path))[0] + "_woven.3mf"
-            woven_path = os.path.join(os.path.dirname(input_path), woven_name)
-
-        cmd = worker_command("bake", [
-            "-i", grouped_tmp,
-            "-o", woven_path,
-            "--safe-volumes",
-        ])
-        print("[bake] running final bake for woven output...")
-        result = subprocess.run(cmd, capture_output=True, text=True, **worker_process_options())
-        log_worker_result("final bake", result)
-        if result.stdout:
-            print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
-        if result.stderr:
-            print(result.stderr, end="" if result.stderr.endswith("\n") else "\n", file=sys.stderr)
-        if result.returncode != 0:
-            raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "Final bake failed")
-        print(f"[bake] final woven file → {woven_path}")
-
-    # 10. Optionally write per-color STL files
+    # 9. Optionally write per-color STL files
     if export_stls:
         _section("Exporting color STLs")
         os.makedirs(stl_out, exist_ok=True)
         write_color_stls(grouped, stl_out)
         print(f"[export] wrote STL group → {stl_out}")
 
-    print(f"\n[done] Weave complete — threads bound, model ready → {woven_path} "
+    print(f"\n[done] Weave complete — threads bound, model ready → {saved_path} "
           f"({time.time() - t_start:.1f}s)\n")
+    return {"output_path": saved_path}
 
 
 # ---------------------------------------------------------------------

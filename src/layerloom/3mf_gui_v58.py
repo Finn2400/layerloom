@@ -182,8 +182,10 @@ HEX_RE = re.compile(r"^#?[0-9A-Fa-f]{6}$")
 PLATE_WIDTH_MM = 256.0
 PLATE_DEPTH_MM = 256.0
 _VTK_MOD = None
-GUI_LARGE_PACKAGE_MB = 128.0
-GUI_LARGE_MODEL_XML_MB = 512.0
+# Rotate, Move and Place on Plate are off from this size on, which is about 30 million triangles.
+# Placing such a model would take about a minute and 3 GB of memory, going by one of 5 million.
+GUI_LARGE_PACKAGE_MB = 512.0
+GUI_LARGE_MODEL_XML_MB = 2048.0
 GUI_STREAMING_MODEL_XML_MB = 128.0
 
 

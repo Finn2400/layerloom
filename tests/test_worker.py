@@ -168,33 +168,37 @@ def test_unavailable_optional_repair_is_never_started(tmp_path, monkeypatch):
     assert calls == ["glb-split", "glb-split"]
 
 
-def test_worker_weaves_and_runs_nested_bake_from_unrelated_directory(tmp_path):
+@pytest.mark.parametrize("task, options, message, colors", [
+    ("weave", ["--step", "0.5", "--no-export-stls"], "Weave complete", 2),
+    ("bake", [], "baked+repacked(stream)", 1),
+])
+def test_worker_runs_from_unrelated_directory(tmp_path, task, options, message, colors):
     import trimesh
     from layerloom.export import write_basic_3mf
 
     source = tmp_path / "small café 染 input.3mf"
-    output = tmp_path / "woven café 染 output.3mf"
+    output = tmp_path / "finished café 染 output.3mf"
     mesh = trimesh.creation.box(extents=[1.0, 1.0, 1.0])
     mesh.apply_translation([0, 0, 0.5])
     write_basic_3mf([("cube__PAT_cm__", mesh)], str(source))
     env = _source_environment()
     # Simulate a non-UTF-8 default independently of the host operating system.
-    # The explicit interpreter flags must govern weave and its nested bake.
+    # The explicit interpreter flags must govern the worker.
     env.update(PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C")
     env.pop("PYTHONIOENCODING", None)
     result = subprocess.run(
-        runtime.worker_command("weave", ["-i", str(source), "-o", str(output), "--step", "0.5", "--no-export-stls"]),
+        runtime.worker_command(task, ["-i", str(source), "-o", str(output), *options]),
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60,
         **runtime.worker_process_options(),
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "baked+repacked(stream)" in result.stdout
+    assert message in result.stdout
     assert "café 染" in result.stdout
     ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
     with zipfile.ZipFile(output) as archive:
         root = ET.fromstring(archive.read("3D/3dmodel.model"))
     assert root.findall(".//m:triangle", ns)
-    assert len(root.findall("m:resources/m:object", ns)) == 2
+    assert len(root.findall("m:resources/m:object", ns)) == colors
     assert not (tmp_path / "stl_out").exists()
 
 

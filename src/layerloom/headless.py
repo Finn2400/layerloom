@@ -322,7 +322,7 @@ def run_headless(config: HeadlessConfig) -> HeadlessResult:
         if config.weave_mode == "layer-contour":
             backend_kwargs = {"weave_mode": config.weave_mode,
                               "options": config.contour_options or ContourOptions()}
-        weave_pipeline(
+        woven = weave_pipeline(
             placed_3mf,
             step=config.layer_height,
             stl_out=os.path.abspath(config.stl_out) if config.stl_out else None,
@@ -333,6 +333,8 @@ def run_headless(config: HeadlessConfig) -> HeadlessResult:
             **backend_kwargs,
         )
 
+        # A locked old file is kept, and the result is then saved beside it.
+        output_path = woven.get("output_path", output_path)
         if not os.path.exists(output_path):
             raise RuntimeError(f"Weave completed but output was not found: {output_path}")
 

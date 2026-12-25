@@ -34,7 +34,7 @@ def test_dispatch_skips_materializing_legacy_stages(monkeypatch, tmp_path):
     def backend(*args,**kwargs):called.update(args=args,kwargs=kwargs);return "complete"
     monkeypatch.setitem(sys.modules,"layerloom.contour_weave",SimpleNamespace(weave_contours=backend))
     def forbidden(*args,**kwargs):raise AssertionError("legacy materialization was called")
-    for name in ["read_parts","build_name_token_map","_auto_bake_if_needed"]:
+    for name in ["read_parts","build_name_token_map","_normalized_input"]:
         monkeypatch.setattr(weave,name,forbidden)
     source=tmp_path/'source.3mf'
     options=ContourOptions(first_layer_height=.16)
