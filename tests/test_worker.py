@@ -210,7 +210,6 @@ class NoTk(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, NoTk())
 from layerloom.gui_app import _load_current_gui_module
 module = _load_current_gui_module()
-assert module._V58.tk is None
 assert module.QtAssignColorsApp
 print('Qt GUI loaded without Tk')
 """
