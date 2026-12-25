@@ -2,7 +2,9 @@ import numpy as np
 import pytest
 import trimesh
 
-from layerloom.paint_selection import build_topology, select_area, select_color_region, select_surface
+from layerloom.paint_selection import (
+    build_topology, connected_faces, select_area, select_color_region, select_surface,
+)
 
 
 def test_cube_whole_planar_surface_stops_at_crease():
@@ -76,3 +78,22 @@ def test_invalid_angles_rejected(kwargs):
     topology = build_topology(mesh.vertices, mesh.faces)
     with pytest.raises(ValueError):
         select_surface(topology, 0, **kwargs)
+
+
+@pytest.mark.parametrize("smooth", [None, .9])
+def test_connected_faces_matches_a_plain_search(smooth):
+    rng = np.random.default_rng(8)
+    ball = trimesh.creation.icosphere(subdivisions=3)
+    mesh = trimesh.util.concatenate([ball, ball.copy().apply_translation((3, 0, 0))])
+    topology = build_topology(mesh.vertices + rng.normal(size=mesh.vertices.shape) * .02, mesh.faces)
+    for share in (.4, .7, 1):
+        allowed, seed = rng.random(len(mesh.faces)) < share, int(rng.integers(len(mesh.faces)))
+        reached, waiting = {seed}, [seed]
+        while waiting:
+            face = waiting.pop()
+            for other in topology.adjacency[face].indices.tolist():
+                if (other not in reached and allowed[other] and
+                        (smooth is None or topology.normals[face] @ topology.normals[other] >= smooth)):
+                    reached.add(other)
+                    waiting.append(other)
+        assert connected_faces(topology, seed, allowed, edge_cosine=smooth).tolist() == sorted(reached)

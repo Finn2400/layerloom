@@ -6,11 +6,11 @@ prevents a succession of tiny steps from wrapping around a rounded object.
 """
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.sparse import csr_matrix
+from scipy.sparse import coo_matrix, csr_matrix
+from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 import trimesh
 
@@ -56,26 +56,26 @@ def _seed(topology, seed):
 
 def connected_faces(topology: SelectionTopology, seed: int, allowed=None,
                     *, edge_cosine: float | None = None) -> np.ndarray:
+    """Allowed faces that can be reached from ``seed`` through shared edges."""
     seed = _seed(topology, seed)
     n = len(topology.normals)
     allowed = np.ones(n, dtype=bool) if allowed is None else np.asarray(allowed, dtype=bool).copy()
     if allowed.shape != (n,):
         raise ValueError("Selection mask length does not match faces")
     allowed[seed] = True
-    seen = np.zeros(n, dtype=bool)
-    seen[seed] = True
-    queue = deque([seed])
-    adjacency = topology.adjacency
-    while queue:
-        current = queue.popleft()
-        neighbors = adjacency.indices[adjacency.indptr[current]:adjacency.indptr[current + 1]]
-        candidates = neighbors[allowed[neighbors] & ~seen[neighbors]]
-        if edge_cosine is not None and len(candidates):
-            dots = topology.normals[candidates] @ topology.normals[current]
-            candidates = candidates[dots >= edge_cosine - 1e-10]
-        seen[candidates] = True
-        queue.extend(int(face) for face in candidates)
-    return np.flatnonzero(seen)
+    faces = np.flatnonzero(allowed)
+    links = topology.adjacency[faces]  # Only these rows, so a small brush stays quick on a large mesh.
+    start = np.repeat(faces, np.diff(links.indptr))
+    keep = allowed[links.indices] & (start < links.indices)
+    start, end = start[keep], links.indices[keep]
+    if edge_cosine is not None:
+        smooth = np.einsum("ij,ij->i", topology.normals[start], topology.normals[end]) >= edge_cosine - 1e-10
+        start, end = start[smooth], end[smooth]
+    place = np.empty(n, dtype=np.int64)
+    place[faces] = np.arange(len(faces))
+    graph = coo_matrix((np.ones(len(start), dtype=bool), (place[start], place[end])), shape=(len(faces),) * 2)
+    patch = connected_components(graph, directed=False)[1]
+    return faces[patch == patch[place[seed]]]
 
 
 def select_surface(topology: SelectionTopology, seed: int, *, edge_angle: float = 35.0,
