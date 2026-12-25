@@ -3,10 +3,14 @@
 The first BVH traversal finds the true minimum squared distance; a separate
 pass chooses the lowest original face ID within the export tie tolerance.
 Numba supplies LLVM in portable wheels, without requiring a local compiler.
-No model cache, approximation, or decimation is involved. JIT disk caching is
-disabled, so frozen apps and read-only package directories are supported.
+No model cache, approximation, or decimation is involved. Compiled code is kept
+between runs where a folder allows it: compiling takes several seconds, which
+is far longer than coloring a small model.
 """
+from functools import cache
 import math
+import os
+import sys
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from numba import njit
@@ -28,7 +32,7 @@ def sq(a, b):
     d = sub(a, b)
     return dot(d, d)
 
-@njit(inline='always')
+@njit  # Rarely needed. Copying it into every caller doubles the compile time.
 def segment(p, a, b):
     ab = sub(b, a)
     dd = dot(ab, ab)
@@ -74,7 +78,6 @@ def triangle_distance(p, t):
     q = along(along(a, ab, vb / denominator), ac, vc / denominator)
     return sq(p, q)
 
-@njit(nogil=True)
 def build(tri, ids, bounds, nodes):
     """Build a balanced AABB tree using iterative breadth-first partitioning."""
     nodes[0, 2] = 0
@@ -127,7 +130,6 @@ def bound(bounds, index, p):
         total += d * d
     return total
 
-@njit(nogil=True)
 def query(tri, ids, bounds, nodes, points, tolerance, stack_size):
     """Query one bounded batch without Python objects or a candidate matrix.
 
@@ -189,11 +191,37 @@ face IDs prune tie branches without losing stable source-paint identity.
         distances[q] = best
     return (result, distances)
 
+@cache
+def _compiled():
+    """``build`` and ``query`` as machine code, from an earlier run if possible.
+
+    Numba keeps the code beside the source file or else in the user's cache
+    folder, and renews it after an update. A damaged or unreadable cache must
+    not stop an export, so the code is then compiled for this run only.
+    """
+    functions = build, query
+    if getattr(sys, 'frozen', False):
+        # A packaged app has no source files. Numba would derive the folder from
+        # wherever the app was started, so give each program one fixed place.
+        place = os.path.join(os.path.expanduser('~'), 'LayerLoom app', os.path.basename(sys.executable), 'paint_nearest.py')
+        for function in functions:
+            function.__code__ = function.__code__.replace(co_filename=place)
+    for keep in (True, False):
+        try:
+            compiled = [njit(nogil=True, cache=keep)(function) for function in functions]
+            triangle = np.zeros((1, 3, 3)), np.zeros(1, dtype=np.int64), np.empty((1, 6)), np.full((1, 5), -1, dtype=np.int64)
+            compiled[0](*triangle)
+            compiled[1](*triangle, np.zeros((0, 3)), 1e-14, 2)
+            return compiled
+        except Exception:
+            if not keep:
+                raise
+
 # One pool for all parts. Its threads start with the first large batch.
 _POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix='paint-search')
 
 class NearestTriangles:
-    """Immutable exact BVH. No cached model data or writable JIT cache needed."""
+    """Immutable exact BVH. It needs no cached model data or writable folder."""
 
     def __init__(self, surface, *, control=None):
         self.control = control
@@ -209,13 +237,11 @@ class NearestTriangles:
         self.ids = np.arange(count, dtype=np.int64)
         self.bounds = np.empty((capacity, 6))
         self.nodes = np.full((capacity, 5), -1, dtype=np.int64)
+        build, self.search = _compiled()
         used = build(self.triangles, self.ids, self.bounds, self.nodes)
         self.bounds = self.bounds[:used]
         self.nodes = self.nodes[:used]
         self.tolerance = max(1e-14, float(np.max(surface.extents)) ** 2 * 1e-14)
-        if control is not None:
-            control.checkpoint()
-        query(self.triangles, self.ids, self.bounds, self.nodes, np.zeros((0, 3)), self.tolerance, self.stack_size)
         if control is not None:
             control.checkpoint()
 
@@ -234,9 +260,9 @@ class NearestTriangles:
                 self.control.check_memory(len(batch) * (self.stack_size * 8 + 64), stage='nearest-surface search')
             args = (self.triangles, self.ids, self.bounds, self.nodes)
             if len(batch) < 64:
-                found, squared = query(*args, batch, self.tolerance, self.stack_size)
+                found, squared = self.search(*args, batch, self.tolerance, self.stack_size)
             else:
-                futures = [_POOL.submit(query, *args, part, self.tolerance, self.stack_size) for part in np.array_split(batch, 4)]
+                futures = [_POOL.submit(self.search, *args, part, self.tolerance, self.stack_size) for part in np.array_split(batch, 4)]
                 batches = [future.result() for future in futures]
                 found = np.concatenate([item[0] for item in batches])
                 squared = np.concatenate([item[1] for item in batches])

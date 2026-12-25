@@ -118,8 +118,9 @@ model in the workspace.
 The main export summary shows the active estimated memory budget: **2,048 MiB**
 for cubes and ordinary imports, or **4,096 MiB** for the bundled Benchy. Advanced
 export settings let you change that budget, the sampling budget and geometry
-precision. The first export also compiles the geometry search code; compilation
-may take time before regular progress updates begin. Increase a budget only
+precision. The first export after an installation or update also compiles the
+geometry search code. That takes several seconds before regular progress updates
+begin; later exports reuse the result. Increase a budget only
 when the computer has enough capacity; a higher budget does not make conversion
 faster. Open models must be closed solids before printable conversion.
 

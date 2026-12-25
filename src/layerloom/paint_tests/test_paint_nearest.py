@@ -1,4 +1,8 @@
 """Exact, bounded-memory paint queries on the portable compiled BVH."""
+import os
+from pathlib import Path
+import subprocess
+import sys
 from threading import Event
 
 import numpy as np
@@ -82,3 +86,45 @@ def test_empty_query_and_single_triangle_are_supported():
     ids, squared = tree.query(np.array([[.25, .25, 2.]]), return_distance=True)
     assert ids.tolist() == [0]
     assert squared.tolist() == [4.]
+
+
+SEARCH_ONCE = """
+import os, sys, time
+if sys.argv[1] == "packaged":  # No source files, and a different folder on every start.
+    sys.frozen = True
+import numba, numpy as np, trimesh
+from layerloom import paint_nearest
+if sys.argv[1] == "packaged":
+    for function in (paint_nearest.build, paint_nearest.query):
+        function.__code__ = function.__code__.replace(co_filename="layerloom/paint_nearest.py")
+faces = paint_nearest.NearestTriangles(trimesh.creation.box((2, 2, 2))).query(np.array([[0, 0, 3.], [3., 0, 0]]))
+print("faces", faces.tolist())
+"""
+
+
+@pytest.mark.parametrize("install", ["source", "packaged", "damaged"])
+def test_compiled_search_is_reused_by_the_next_run(tmp_path, install):
+    """Compiling takes seconds, so it should happen once, but never depend on the cache."""
+    numba = pytest.importorskip("numba")
+    if not hasattr(numba, "__version__"):
+        pytest.skip("needs the real numba")
+    if install == "packaged" and sys.platform == "win32":
+        pytest.skip("Windows does not take the cache folder from the environment")
+    folders = [tmp_path / name for name in ("first", "second")]
+    settings = {**os.environ, "NUMBA_DEBUG_CACHE": "1", "HOME": str(tmp_path), "XDG_CACHE_HOME": str(tmp_path / ".cache"),
+                "NUMBA_CACHE_DIR": "" if install == "packaged" else str(tmp_path / "compiled"),
+                "PYTHONPATH": os.pathsep.join(path for path in sys.path if path)}
+    results = []
+    for folder in folders:
+        folder.mkdir()
+        done = subprocess.run([sys.executable, "-c", SEARCH_ONCE, install], cwd=folder, env=settings,
+                              capture_output=True, text=True, timeout=240)
+        assert done.returncode == 0, done.stderr
+        results.append(done.stdout)
+        if install == "damaged":
+            for file in Path(tmp_path / "compiled").rglob("*.nb[ic]"):
+                file.write_bytes(b"not compiled code")
+    assert results[0].splitlines()[-1] == results[1].splitlines()[-1]
+    assert "data saved" in results[0]
+    assert ("data loaded" in results[1] and "data saved" not in results[1]) == (install != "damaged")
+    assert not any(folder.iterdir() for folder in folders if any(folder.iterdir()))
