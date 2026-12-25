@@ -26,6 +26,7 @@ from .mesh_xml import ABSENT, read_model
 from .negative_parts import NEGATIVE, PART, NegativeParts, part_kind
 from .paint_model import PaintDocument, PaintMesh
 from .publish import atomic_output
+from .unique_rows import unique_rows
 
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 MAT = "http://schemas.microsoft.com/3dmanufacturing/material/2015/02"
@@ -251,8 +252,8 @@ def _own_color(mesh: PaintMesh, declared: np.ndarray) -> np.ndarray:
         return declared
     corners = mesh.vertices[mesh.faces]
     area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1)
-    colors, index = np.unique(mesh.face_rgba, axis=0, return_inverse=True)
-    return colors[np.argmax(np.bincount(index.reshape(-1), weights=area))]
+    colors, index = unique_rows(mesh.face_rgba)
+    return colors[np.argmax(np.bincount(index, weights=area))]
 
 
 def _split_children(face: tuple[int, int, int], splits: int, special: int, midpoint) -> list[tuple[int, int, int]]:

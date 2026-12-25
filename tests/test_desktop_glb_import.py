@@ -130,3 +130,17 @@ def test_triangles_without_area_are_left_out(tmp_path):
     np.testing.assert_allclose(result['dimensions_mm'], [8, 4, 6], atol=1e-5)
     part, = load_paint_document(tmp_path/'out.3mf').meshes
     assert part.faces.shape == (12, 3)
+
+
+def test_the_largest_model_depends_on_the_memory_of_the_computer(monkeypatch):
+    from layerloom import desktop_glb_import
+
+    assert desktop_glb_import._memory_of_this_computer() > 2**30
+    monkeypatch.setattr(desktop_glb_import, '_memory_of_this_computer', lambda: 8 * 2**30)
+    desktop_glb_import._check_size(3_900_000)
+    with pytest.raises(ValueError, match=r'5\.0 million triangles.* 6 GB of memory, and this computer has 8 GB'):
+        desktop_glb_import._check_size(5_000_000)
+    monkeypatch.setattr(desktop_glb_import, '_memory_of_this_computer', lambda: 0)
+    desktop_glb_import._check_size(2_000_000)
+    with pytest.raises(ValueError, match='2.5 million triangles'):
+        desktop_glb_import._check_size(2_500_000)

@@ -16,6 +16,7 @@ from scipy.sparse.csgraph import connected_components
 
 from .paint_model import PaintDocument, PaintMesh
 from .surface_field_weave import equal_points, mesh_defects
+from .unique_rows import unique_rows
 
 
 def _check_manifold_api():
@@ -30,7 +31,7 @@ def _check_manifold_api():
 def _area_colors(vertices, faces, colors):
     tri = vertices[faces]
     area = np.linalg.norm(np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]),axis=1)/2
-    unique, inverse = np.unique(colors,axis=0,return_inverse=True)
+    unique, inverse = unique_rows(colors)
     sums = np.bincount(inverse,weights=area)
     return {'#'+bytes(c).hex().upper():float(a) for c,a in zip(unique,sums)}
 

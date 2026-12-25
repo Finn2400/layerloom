@@ -8,7 +8,9 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict, dataclass
 import json
+import os
 from pathlib import Path
+import sys
 
 import numpy as np
 import trimesh
@@ -18,6 +20,9 @@ from scipy.spatial import cKDTree
 from .glb_import import (_add_layerloom_metadata, add_mesh_object, linear_rgb_to_srgb, rgb01_to_hex,
                          without_collapsed_triangles)
 from .paint_io import gltf_up_to_z
+from .unique_rows import unique_rows
+
+_BYTES_PER_TRIANGLE = 1300  # Highest use while importing, measured on 1.3 million triangles.
 
 
 @dataclass(frozen=True)
@@ -135,7 +140,7 @@ def _appearance(mesh, settings, budget):
 
 
 def _palette(rgb, weights, count):
-    unique, inv = np.unique(rgb, axis=0, return_inverse=True)
+    unique, inv = unique_rows(rgb)
     if len(unique) <= count:
         return unique, inv
     rng = np.random.default_rng(7)
@@ -146,6 +151,31 @@ def _palette(rgb, weights, count):
     centers, _ = kmeans2(sample, count, minit='++', seed=7, iter=25)
     _, groups = cKDTree(centers).query(rgb)
     return centers, groups
+
+
+def _memory_of_this_computer():
+    """Bytes of memory, or 0 where the system does not say."""
+    if sys.platform == 'win32':
+        import ctypes
+        # MEMORYSTATUSEX: its size, the load in percent, then seven 64-bit counts. The first is all memory.
+        status = (ctypes.c_uint64 * 8)()
+        ctypes.cast(status, ctypes.POINTER(ctypes.c_uint32))[0] = ctypes.sizeof(status)
+        return status[1] if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) else 0
+    try:
+        return os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
+    except (OSError, ValueError):
+        return 0
+
+
+def _check_size(triangles):
+    """Refuse a model that this computer cannot import without running out of memory."""
+    if triangles <= 2_000_000:
+        return
+    memory, needed = _memory_of_this_computer(), triangles * _BYTES_PER_TRIANGLE
+    if needed > memory * .6:
+        has = f", and this computer has {memory / 2**30:.0f} GB" if memory else ""
+        raise ValueError(f"This model has {triangles / 1e6:.1f} million triangles. Importing it needs about "
+                         f"{needed / 2**30:.0f} GB of memory{has}. Reduce its triangle count in the program that made it.")
 
 
 def import_model(source, output, manifest_path, settings=ImportSettings()):
@@ -173,8 +203,7 @@ def import_model(source, output, manifest_path, settings=ImportSettings()):
     total = sum(len(m.faces) for m in node_meshes)
     if not total:
         raise ValueError("No triangle geometry found in this model.")
-    if total > 2_000_000:
-        raise ValueError("This model exceeds the current 2 million triangle import limit.")
+    _check_size(total)
     budget = max(total, 200_000 if settings.detail != 'fine' else 800_000)
     triangles, colors, depths = [], [], []
     for mesh in node_meshes:
@@ -195,7 +224,7 @@ def import_model(source, output, manifest_path, settings=ImportSettings()):
                 'collapsed_triangles': 0}
     for group in np.unique(groups):
         t = tri[groups == group]
-        vertices, inv = np.unique(t.reshape(-1, 3), axis=0, return_inverse=True)
+        vertices, inv = unique_rows(t.reshape(-1, 3))
         faces = without_collapsed_triangles(inv.reshape(-1, 3))
         manifest['collapsed_triangles'] += len(t) - len(faces)
         if not len(faces):

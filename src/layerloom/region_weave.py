@@ -18,6 +18,7 @@ import trimesh
 from .paint_io import load_paint_document
 from .paint_model import PaintDocument, PaintMesh
 from .publish import new_name_note, publish_file
+from .unique_rows import unique_rows
 
 
 def prepare_document(path, *, require_assignments=True):
@@ -93,7 +94,7 @@ def source_status(path):
     try:
         document, _ = prepare_document(path, require_assignments=False)
         assignments = {'#{:02X}{:02X}{:02X}'.format(*rgb[:3]): {'token': 'c'}
-                       for mesh in document.meshes for rgb in np.unique(mesh.face_rgba, axis=0)}
+                       for mesh in document.meshes for rgb in unique_rows(mesh.face_rgba)[0]}
         _source_geometry(document, assignments)
         return True, None
     except ValueError as exc:

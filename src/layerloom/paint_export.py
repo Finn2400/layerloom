@@ -33,6 +33,7 @@ from layerloom.paint_parts import SourceParts, divided_faces, faces_within
 from layerloom.publish import new_name_note, publish_file
 from layerloom.surface_field_weave import mesh_defects, planar_region, polygons
 from layerloom.tokens import ALL_TOKENS, COLOR_OBJECT_LABELS, TOKEN_HEX, token_is_valid
+from layerloom.unique_rows import unique_rows
 
 
 def _hex(rgb: np.ndarray) -> str:
@@ -120,12 +121,12 @@ def assign_palette(document: Any, palette_name: str = "Normal", *,
         if recipe_overrides:
             raise ValueError("Source-color export preserves each RGB and does not accept recipe overrides")
         return {source: {"token": source, "hex": source, "source_hex": source}
-                for source in (_hex(rgb) for rgb in np.unique(np.concatenate(arrays), axis=0))}
+                for source in (_hex(rgb) for rgb in unique_rows(np.concatenate(arrays))[0])}
     overrides = {str(key).upper(): str(value).lower()
                  for key, value in (recipe_overrides or {}).items()}
     by_token = {str(entry["token"]): entry for entry in entries}
     result = {}
-    for rgb in np.unique(np.concatenate(arrays), axis=0):
+    for rgb in unique_rows(np.concatenate(arrays))[0]:
         source = _hex(rgb)
         override = overrides.get(source)
         if override is not None:
@@ -203,6 +204,12 @@ def _local_source_solid(mesh, label, defects, control):
     return solid, origin
 
 
+def _face_recipes(rgba: np.ndarray, assignments: Mapping[str, Mapping[str, Any]]) -> np.ndarray:
+    """The recipe of every triangle. Many triangles share a color, so each color is looked up once."""
+    colors, index = unique_rows(rgba)
+    return np.array([str(assignments[_hex(rgb)]["token"]) for rgb in colors], dtype=object)[index]
+
+
 def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]], *,
                      component_details: list | None = None, part_solids: list | None = None,
                      control: ExportControl | None = None):
@@ -213,6 +220,7 @@ def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]]
     """
     surfaces, solids, recipes = [], [], []
     source_rows = []
+    face_count = 0
     for part_index, item in enumerate(document.meshes):
         if control is not None:
             control.checkpoint()
@@ -262,11 +270,9 @@ def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]]
         surfaces.append(mesh)
         solids.append(solid)
         if part_solids is not None:
-            part_solids.append((solid, len(recipes), len(recipes) + len(faces)))
-        for start in range(0, len(rgba), 65536):
-            if control is not None:
-                control.checkpoint()
-            recipes.extend(str(assignments[_hex(rgb)]["token"]) for rgb in rgba[start:start + 65536])
+            part_solids.append((solid, face_count, face_count + len(faces)))
+        face_count += len(faces)
+        recipes.append(_face_recipes(rgba, assignments))
         # Surface-connected shells include negative cavity walls. They are
         # retained in the source solid, but are not disconnected positive
         # objects that a layer-midpoint preservation check should reject.
@@ -287,7 +293,7 @@ def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]]
                 component_details.append({"key": str(item.key), "name": label,
                     "part": part_index, "component": component_index, "mesh": part,
                     "signed_volume_mm3": signed_volume,
-                    "recipes": sorted({str(assignments[_hex(rgb)]["token"]) for rgb in rgba[face_ids]})})
+                    "recipes": sorted(set(recipes[-1][face_ids]))})
         source_rows.append({**conversion, "key": str(item.key), "name": label,
                             "triangles": int(len(mesh.faces)),
                             "components": len(groups),
@@ -309,7 +315,7 @@ def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]]
         control.checkpoint()
     if source.status() != mf.Error.NoError or source.num_tri() == 0:
         raise ValueError("Could not combine source solids")
-    return surface, source, np.asarray(recipes, dtype=object), source_rows
+    return surface, source, np.concatenate(recipes), source_rows
 
 
 def _region_solid(region: Any, low: float, high: float) -> mf.Manifold:

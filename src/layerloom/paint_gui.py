@@ -27,6 +27,7 @@ from .paint_export_control import DEFAULT_MEMORY_BUDGET_BYTES, ExportCancelled, 
 from .paint_io import load_paint_document, save_paint_document
 from .palette_assignment import PALETTE_FILES, load_palette_entries
 from .paint_selection import build_topology, select_area, select_color_region, select_surface
+from .unique_rows import unique_rows
 
 
 MODEL_FILTER = "Models and paint projects (*.llpaint *.3mf *.glb *.gltf *.stl *.obj *.ply);;All files (*)"
@@ -1080,7 +1081,7 @@ class PaintWindow(QtWidgets.QMainWindow):
         if mapped is None:
             mapped = self.preview_mapping.isChecked()
         if mapped and self._mapping:
-            unique, inverse = np.unique(colors[:, :3], axis=0, return_inverse=True)
+            unique, inverse = unique_rows(colors[:, :3])
             targets = np.array([_rgb(self._mapping[_hex(rgb)]["hex"]) if _hex(rgb) in self._mapping else rgb
                                 for rgb in unique], dtype=np.uint8)
             colors[:, :3] = targets[inverse]
