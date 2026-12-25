@@ -16,7 +16,7 @@ Fixed:
 - Keeps clicks on the model after the window moves to a screen with another display scale.
 - Removes the temporary files of an experimental layer-contour weave that had to be stopped by force, as always on Windows.
 - Reads plain material colors of GLB files in `layerloom-headless`, and leaves out GLB triangles without an area instead of refusing the file.
-- Limits manifold3d to versions below 4, which lack a function that every painted export needs.
+- Limits manifold3d to versions below 4, which lack a function that every painted export needs, and skips PyQt5 5.15.12, which crashes as soon as a window opens.
 - Writes woven files with exact points; layer heights are no longer rounded to 32 bits.
 
 Faster, with less memory:

@@ -24,29 +24,34 @@ def _projects():
     return project, lock, locked
 
 
-def test_lock_file_records_the_declared_core_dependency_limits():
+def test_lock_file_records_the_declared_dependency_limits():
     """``uv sync --locked`` refuses to install when these two lists differ."""
     from packaging.requirements import Requirement
     from packaging.specifiers import SpecifierSet
 
     project, _lock, locked = _projects()
-    declared = sorted((re.sub(r"[-_.]+", "-", r.name).lower(), str(r.specifier))
-                      for r in map(Requirement, project["dependencies"]))
-    recorded = sorted((item["name"], str(SpecifierSet(item.get("specifier", ""))))
-                      for item in locked["metadata"]["requires-dist"]
-                      if "extra ==" not in item.get("marker", ""))
+    groups = {"": project["dependencies"], **project["optional-dependencies"]}
+    declared = sorted((extra, re.sub(r"[-_.]+", "-", r.name).lower(), str(r.specifier))
+                      for extra, values in groups.items() for r in map(Requirement, values))
+    recorded = sorted(("".join(re.findall(r"extra == '([^']+)'", item.get("marker", ""))),
+                       item["name"], str(SpecifierSet(item.get("specifier", ""))))
+                      for item in locked["metadata"]["requires-dist"])
     assert declared == recorded
 
 
-def test_locked_manifold_version_is_inside_the_declared_limit():
+@pytest.mark.parametrize("name, broken", [
+    ("manifold3d", "4.0.0"),  # Lacks FillRule, which every extruded layer needs.
+    ("PyQt5", "5.15.12"),     # Crashes as soon as a window opens.
+])
+def test_known_broken_versions_are_shut_out(name, broken):
     from packaging.requirements import Requirement
 
     project, lock, _locked = _projects()
-    requirement = next(r for r in map(Requirement, project["dependencies"]) if r.name == "manifold3d")
-    versions = [item["version"] for item in lock["package"] if item["name"] == "manifold3d"]
+    values = project["dependencies"] + project["optional-dependencies"]["gui"]
+    requirement = next(r for r in map(Requirement, values) if r.name == name)
+    versions = [item["version"] for item in lock["package"] if item["name"] == name.lower()]
     assert versions and all(requirement.specifier.contains(version) for version in versions)
-    # 4.0 removed FillRule, which every extruded layer needs.
-    assert not requirement.specifier.contains("4.0.0")
+    assert not requirement.specifier.contains(broken)
 
 
 def test_install_check_imports_every_core_dependency():

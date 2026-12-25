@@ -1307,7 +1307,7 @@ requires-dist = [
     { name = "pygltflib", marker = "extra == 'headless'", specifier = ">=1.16" },
     { name = "pyinstaller", marker = "extra == 'desktop'", specifier = "==6.22.3" },
     { name = "pymeshlab", marker = "extra == 'headless'", specifier = ">=2022.2" },
-    { name = "pyqt5", marker = "extra == 'gui'", specifier = ">=5.15" },
+    { name = "pyqt5", marker = "extra == 'gui'", specifier = ">=5.15,!=5.15.12" },
     { name = "pyqt5-qt5", marker = "sys_platform == 'win32' and extra == 'gui'", specifier = "==5.15.2" },
     { name = "pyqt5-qt5", marker = "sys_platform != 'win32' and extra == 'gui'", specifier = "==5.15.19" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },

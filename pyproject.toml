@@ -58,7 +58,8 @@ gui = [
   "pyvista>=0.43",
   "pyvistaqt>=0.11",
   "qtpy>=2.4",
-  "PyQt5>=5.15",
+  # 5.15.12 crashes as soon as a window opens.
+  "PyQt5>=5.15,!=5.15.12",
   # Riverbank publishes newer Qt5 wheels for macOS/Linux, but Windows stops here.
   "PyQt5-Qt5==5.15.2; sys_platform == 'win32'",
   "PyQt5-Qt5==5.15.19; sys_platform != 'win32'",
