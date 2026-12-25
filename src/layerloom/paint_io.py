@@ -9,6 +9,7 @@ decoded as planar subdivisions, with adjacent faces refined to avoid T-junctions
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import math
 import os
@@ -22,6 +23,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
+from .negative_parts import NEGATIVE, PART, NegativeParts, part_kind
 from .paint_model import PaintDocument, PaintMesh
 from .publish import atomic_output
 
@@ -221,23 +223,36 @@ def _vendor_settings(z: zipfile.ZipFile) -> tuple[list[np.ndarray], dict]:
 
 
 def _volume_ranges(ranges, triangle_count, warnings):
-    """Prusa stores inclusive triangle indices in the original, unsplit mesh."""
+    """Prusa stores inclusive triangle indices in the original, unsplit mesh.
+
+    Returns the printable and the negative volumes, in file order.
+    """
     if not ranges:
         return [(0, triangle_count - 1, {})]
-    printable = []
+    kept = []
     start = 0
     for first, last, info in sorted(ranges, key=lambda row: row[0]):
         if first != start or last < first or last >= triangle_count:
             raise ValueError("Invalid 3MF volume triangle ranges: expected a complete, non-overlapping partition")
         start = last + 1
         kind = info.get("volume_type", "ModelPart")
-        if kind not in ("ModelPart", "model_part", "normal_part") or info.get("modifier", "").lower() in ("1", "true"):
+        if part_kind(kind) not in (PART, NEGATIVE) or info.get("modifier", "").lower() in ("1", "true"):
             _warn(warnings, f"Excluded slicer modifier/support or unsupported volume {info.get('name', first)} ({kind}).")
             continue
-        printable.append((first, last, info))
+        kept.append((first, last, info))
     if start != triangle_count:
         raise ValueError("Incomplete 3MF volume triangle ranges")
-    return printable
+    return kept
+
+
+def _own_color(mesh: PaintMesh, declared: np.ndarray) -> np.ndarray:
+    """The filament color a file declares for a part, else the color covering most of it."""
+    if not np.array_equal(declared, DEFAULT_RGBA):
+        return declared
+    corners = mesh.vertices[mesh.faces]
+    area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1)
+    colors, index = np.unique(mesh.face_rgba, axis=0, return_inverse=True)
+    return colors[np.argmax(np.bincount(index.reshape(-1), weights=area))]
 
 
 def _split_children(face: tuple[int, int, int], splits: int, special: int, midpoint) -> list[tuple[int, int, int]]:
@@ -341,6 +356,8 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
         models = {}
         image_cache = {}
         property_entries = {}
+        declared_colors = {}
+        keys = itertools.count()
 
         def model(member):
             if member not in models:
@@ -413,6 +430,44 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
                 return image[y, x].copy()
             raise ValueError(f"Unsupported 3MF surface property {kind!r}; export flat colors or a texture first")
 
+        def bare_geometry(member, oid, world, chain):
+            """Points and triangles of an object that is cut out, not printed."""
+            if (member, oid) in chain:
+                raise ValueError("Cyclic 3MF component reference")
+            _root, resources, unit = model(member)
+            obj = resources.get(oid)
+            if obj is None or _tag(obj) != "object":
+                raise ValueError(f"Missing 3MF object {oid} in {member}")
+            for component in obj.iterfind("c:components/c:component", NS):
+                target = component.get(f"{{{PROD}}}path") or component.get("path")
+                yield from bare_geometry(_package_member(member, target) if target else member, component.get("objectid"),
+                                         world @ _transform(component.get("transform"), unit), chain + ((member, oid),))
+            points = [[float(v.get(a)) * unit for a in ("x", "y", "z")] for v in obj.iterfind("c:mesh/c:vertices/c:vertex", NS)]
+            faces = [[int(t.get(k)) for k in ("v1", "v2", "v3")] for t in obj.iterfind("c:mesh/c:triangles/c:triangle", NS)]
+            if faces:
+                if np.min(faces) < 0 or np.max(faces) >= len(points):
+                    raise ValueError("3MF triangle references an invalid vertex")
+                yield np.array(points) @ world[:3, :3].T + world[:3, 3], np.array(faces)
+
+        def cut_out(negatives, first):
+            """Cut negative parts out of the parts this object added from ``first`` on."""
+            added = meshes[first:]
+            del meshes[first:]
+            for index, mesh in enumerate(added):
+                result = negatives.cut(mesh.name, mesh.vertices, mesh.faces, index=index)
+                if result is not None:
+                    vertices, faces, source = result
+                    if not len(faces):
+                        source_volumes.pop(mesh.key, None)
+                        source_object_names.pop(mesh.key, None)
+                        continue
+                    # New walls are unpainted, so they show the part's own filament.
+                    wall = _own_color(mesh, declared_colors[mesh.key])
+                    colors = np.where(source[:, None] < 0, wall, mesh.face_rgba[source])
+                    mesh = PaintMesh(mesh.key, mesh.name, vertices, faces, colors)
+                meshes.append(mesh)
+            negatives.report()
+
         def visit(member, oid, world, inherited, chain):
             identity = (member, oid)
             if identity in chain:
@@ -427,19 +482,27 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
             own = dict(settings.get(oid, {}))
             config = dict(inherited)
             config.update({k: v for k, v in own.items() if k not in ("parts", "ranges")})
-            if config.get("subtype", "normal_part") not in ("normal_part", "model_part", ""):
+            if part_kind(config.get("subtype")) != PART:
                 _warn(warnings, "Slicer modifier/support volumes were excluded from paintable model geometry.")
                 return
             parts = own.get("parts", {})
             components = obj.find("c:components", NS)
             if components is not None:
+                first, negatives = len(meshes), NegativeParts(warnings)
                 for component in components:
                     target = component.get(f"{{{PROD}}}path") or component.get("path")
                     child_member = _package_member(member, target) if target else member
                     child_id = component.get("objectid")
                     child_info = dict(config)
                     child_info.update(parts.get(child_id, {}))
-                    visit(child_member, child_id, world @ _transform(component.get("transform"), unit), child_info, chain + (identity,))
+                    placed = world @ _transform(component.get("transform"), unit)
+                    if part_kind(child_info.get("subtype")) == NEGATIVE:
+                        for solid in bare_geometry(child_member, child_id, placed, chain + (identity,)):
+                            negatives.add(parts.get(child_id, {}).get("name"), *solid, after=len(meshes) - first)
+                        continue
+                    visit(child_member, child_id, placed, child_info, chain + (identity,))
+                if negatives:
+                    cut_out(negatives, first)
             geo = obj.find("c:mesh", NS)
             if geo is None:
                 return
@@ -464,8 +527,11 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
             base = slot_color(config.get("extruder"), base)
             ranges = own.get("ranges", [])
             object_pid, object_pi = obj.get("pid"), int(obj.get("pindex", "0"))
-            groups = []
+            groups, cutters = [], []
             for first, last, info in _volume_ranges(ranges, len(ts), warnings):
+                if part_kind(info.get("volume_type")) == NEGATIVE:
+                    cutters.append((info.get("name"), [[int(t.get(k)) for k in ("v1", "v2", "v3")] for t in ts[first:last + 1]], len(groups)))
+                    continue
                 volume_base = slot_color(info.get("extruder"), base)
                 faces, colors = [], []
                 groups.append((first, last, info, faces, colors))
@@ -497,6 +563,7 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
                 raise ValueError("3MF vertices contain non-finite values")
             mirrored = np.linalg.det(world[:3, :3]) < 0
             parent = config.get("name") or obj.get("name") or f"Object {oid}"
+            first_mesh = len(meshes)
             for number, (first, last, info, faces, colors) in enumerate(groups, 1):
                 # Share edge splits across ranges, keeping colors with their leaves.
                 if midpoints:
@@ -510,7 +577,7 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
                     v, f = v[used], inverse.reshape(f.shape)
                 if mirrored:
                     f = f[:, ::-1]
-                key = f"mesh-{len(meshes):06d}"
+                key = f"mesh-{next(keys):06d}"
                 source_object_names[key] = obj.get("name", "")
                 if ranges:
                     source_volumes[key] = {
@@ -518,7 +585,15 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
                         "firstid": first, "lastid": last, "volume": info,
                         "extruder": int(info.get("extruder") or 0) or int(config.get("extruder") or 0),
                     }
+                declared_colors[key] = slot_color(info.get("extruder"), base)
                 meshes.append(PaintMesh(key, name, v, f, np.asarray(colors, dtype=np.uint8)))
+            if cutters:
+                negatives = NegativeParts(warnings)
+                for name, faces, after in cutters:
+                    if np.min(faces) < 0 or np.max(faces) >= len(vs):
+                        raise ValueError("3MF triangle references an invalid vertex")
+                    negatives.add(name, world_vertices, faces, after=after)
+                cut_out(negatives, first_mesh)
 
         root, resources, unit = model(root_member)
         build = root.find("c:build", NS)

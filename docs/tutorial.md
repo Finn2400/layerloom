@@ -46,6 +46,10 @@ Closed parts may touch or overlap. Each part keeps its own colors up to the
 wall it shares with its neighbor. Where parts overlap, the one later in the list
 is kept, as in slicers, and LayerLoom tells you how much overlapped.
 
+Negative parts in a slicer project are cut out of the parts listed before them
+in the same object, as slicers do. Modifiers and support shapes are left out,
+because they only change slicer settings.
+
 A source with holes or duplicate walls needs correction before weaving;
 importing colors does not repair it. Opening a GLB while already in **Paint**
 uses the separate surface-editing workflow, which reads every file as metres and

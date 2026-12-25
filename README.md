@@ -229,7 +229,8 @@ but `0.20 mm` is not because it cuts through the weave schedule at a half-step.
   lower-contrast combinations.
 - Changing the target weave pattern requires regenerating geometry.
 - Vendor-specific 3MF features such as slicer modifiers, textures, and project
-  settings are not guaranteed to survive normalization.
+  settings are not guaranteed to survive normalization. Negative parts are cut
+  out, as slicers do.
 - Thin features near weave-band boundaries may need inspection after weaving.
 
 ## Repository Layout

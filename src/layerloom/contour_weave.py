@@ -436,6 +436,8 @@ def weave_contours(input_path,output_path,*,step=.08,first_layer_color='auto',op
             ingest_started=time.monotonic()
             with TriangleStore(input_path,work,memory_budget_mib=options.memory_budget_mib,reserve_disk_bytes=reserve) as store:
                 ingest_seconds=time.monotonic()-ingest_started;layers_started=time.monotonic();first_layer_seconds=None
+                if verbose:
+                    for note in store.notes:print(f'[contour] {note}',flush=True)
                 z0=float(store.bounds[0,2]);ztop=float(store.bounds[1,2]);first=options.first_layer_height or step
                 layer_count=(1+max(0,int(math.ceil((ztop-z0-first-step*.5)/step-1e-10)))) if z0+first*.5<ztop-1e-10 else 0
                 if not layer_count:raise ValueError('Model is shorter than the first slicing plane')
@@ -546,6 +548,7 @@ def weave_contours(input_path,output_path,*,step=.08,first_layer_color='auto',op
                     algorithm_revision='contour-prisms-2',coordinate_encoding='float64-roundtrip-17g',
                     input_triangles=store.triangle_count,direct_copy_parts=len(store.direct_copy_ids),output_triangles=sum(s.triangles for s in spools.values()),output_vertices=sum(s.vertices for s in spools.values()),
                     xy_tolerance_mm=options.xy_tolerance_mm,first_layer_height=first,layer_height=step,first_layer_color=token,first_layer_token=token,layers=layer_count,
+                    source_notes=store.notes,
                     source_bounds=store.bounds.tolist(),contour_validated=True,toolpaths_validated=False,full_slice_tested=False,
                     serialized_contour_validated=False,reserve_disk_bytes=reserve,
                     passthrough_appearance=[dict(name=p.label,display_color=p.source_color,

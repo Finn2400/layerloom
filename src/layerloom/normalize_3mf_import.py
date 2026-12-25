@@ -19,15 +19,16 @@ from typing import Dict, List, Optional, Tuple
 from collections import Counter, defaultdict, deque
 import hashlib
 import io
-import mmap
+import json
 import os
 import posixpath
 import re
-import struct
 import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape as _xml_escape
+
+import numpy as np
 
 try:
     from layerloom.bake_in_memory_stlroundtrip import (
@@ -37,7 +38,6 @@ try:
         MeshSpool,
         _strip_ns,
         _unit_to_mm,
-        apply_tf_to_point,
         mul_tf,
         parse_tf_3mf,
         scale_tf_translation,
@@ -50,12 +50,18 @@ except Exception:
         MeshSpool,
         _strip_ns,
         _unit_to_mm,
-        apply_tf_to_point,
         mul_tf,
         parse_tf_3mf,
         scale_tf_translation,
     )
 
+
+try:
+    from layerloom.negative_parts import (HELPER, HELPER_NOTE, NEGATIVE, PART, NegativeParts,
+                                          printable_mesh, read_part_kinds)
+except Exception:
+    from negative_parts import (HELPER, HELPER_NOTE, NEGATIVE, PART, NegativeParts,
+                                printable_mesh, read_part_kinds)
 
 try:
     from layerloom.tokens import PAT_TAG_RE, token_is_valid
@@ -76,6 +82,9 @@ HEX_RE = re.compile(r"#?[0-9a-fA-F]{6}$")
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 PAT_RE = PAT_TAG_RE
 NORMALIZED_FORMAT_VERSION = "2"
+# Change this when the same source file would give a different result, so that
+# files an older version left in the temporary folder are not used again.
+_CACHE_VERSION = "negative-parts"
 
 
 @dataclass(frozen=True)
@@ -246,6 +255,21 @@ def _read_normalized_records(path: str) -> List[NormalizedPartRecord]:
     except Exception:
         return []
     return out
+
+
+def _read_import_notes(path: str) -> List[str]:
+    """The messages that were stored when this file was normalized."""
+    try:
+        with zipfile.ZipFile(path, "r") as zf, zf.open(_find_root_model_member(zf) or "") as fp:
+            for event, elem in ET.iterparse(fp, events=("start", "end")):
+                tag = _strip_ns(elem.tag)
+                if tag == "resources":
+                    break
+                if event == "end" and tag == "metadata" and _metadata_key(elem.get("name")) == "LayerLoomImportNotes":
+                    return [str(note) for note in json.loads(elem.text or "[]")]
+    except Exception:
+        pass
+    return []
 
 
 def _parse_component_path(elem: ET.Element, current_member: str) -> Optional[str]:
@@ -555,11 +579,13 @@ def _flatten_parts(
     root_member: str,
     warnings: List[str],
     vendor_settings: Optional[Dict[str, Dict[str, object]]] = None,
+    part_kinds: Optional[Dict[str, Dict[str, object]]] = None,
 ) -> List[Dict[str, object]]:
     root_meta = models[root_member]
     _ensure_root_build_items(root_meta)
     parts_raw: List[Dict[str, object]] = []
     vendor_settings = vendor_settings or {}
+    part_kinds = part_kinds or {}
 
     for idx, item in enumerate(root_meta["build_items"], start=1):
         if not item.get("printable", True):
@@ -602,9 +628,16 @@ def _flatten_parts(
 
         direct_components = list(root_obj.get("components") or [])
         direct_part_names = dict(sidecar.get("parts") or {})
-        if direct_components and direct_part_names:
+        direct_kinds = part_kinds.get(base_oid, {}).get("parts", {})
+        if direct_components and (direct_part_names or direct_kinds):
+            first_part, negatives = len(parts_raw), []
             for comp in direct_components:
                 comp_oid = str(comp.get("objectid") or "")
+                kind = direct_kinds.get(comp_oid, (PART, ""))[0]
+                if kind == HELPER:
+                    if HELPER_NOTE not in warnings:
+                        warnings.append(HELPER_NOTE)
+                    continue
                 comp_label = _sanitize_label(direct_part_names.get(comp_oid) or build_label)
                 child_member = comp.get("path") or root_member
                 local_tf_mm = scale_tf_translation(
@@ -613,7 +646,12 @@ def _flatten_parts(
                 )
                 comp_tf_mm = mul_tf(base_tf_mm, local_tf_mm)
                 for leaf in _iter_reachable_leaves(models, child_member, comp_oid, comp_tf_mm, comp_label, warnings):
-                    _append_leaf(leaf, comp_label)
+                    if kind == NEGATIVE:
+                        negatives.append((direct_kinds[comp_oid][1], leaf, len(parts_raw) - first_part))
+                    else:
+                        _append_leaf(leaf, comp_label)
+            for part in parts_raw[first_part:]:
+                part["negatives"] = negatives
         else:
             for leaf in _iter_reachable_leaves(models, root_member, base_oid, base_tf_mm, build_label, warnings):
                 _append_leaf(leaf, build_label)
@@ -630,6 +668,59 @@ def _flatten_parts(
             member_stem = os.path.splitext(posixpath.basename(str(part["leaf_member"])))[0]
             part["label"] = f"{label}__{member_stem}_{part['leaf_obj_id']}__inst_{seen[label]:03d}"
     return parts_raw
+
+
+def _leaf_arrays(member: str, oid: str, tf12: List[float], meshes_by_member) -> Tuple[np.ndarray, np.ndarray]:
+    """Placed points and triangles of one stored mesh."""
+    stored = meshes_by_member[member][oid]
+    points = np.fromfile(str(stored["v_path"]), dtype="<f4").reshape(-1, 3).astype(np.float64)
+    faces = np.fromfile(str(stored["t_path"]), dtype="<u4").reshape(-1, 3).astype(np.int64)
+    if len(faces) and faces.max() >= len(points):
+        raise RuntimeError(f"Object {oid} in {member} has a triangle without all of its corners.")
+    matrix = np.asarray(tf12, dtype=np.float64).reshape(4, 3)
+    if np.linalg.det(matrix[:3]) < 0:
+        faces = faces[:, ::-1]  # Mirroring turns a surface inside out.
+    return points @ matrix[:3] + matrix[3], faces
+
+
+def _apply_part_kinds(parts, meshes_by_member, part_kinds, notes: List[str]):
+    """Leave out helper shapes and cut out negative parts, as slicers do.
+
+    A part that changes gets a ``mesh`` of its own; the others stay on disk.
+    """
+    groups: Dict[int, Tuple[NegativeParts, List[Dict[str, object]]]] = {}
+    for part in parts:
+        listed = part.get("negatives") or []
+        if id(listed) not in groups:
+            negatives = NegativeParts(notes)
+            for name, leaf, after in listed:
+                if str(leaf["object_id"]) in meshes_by_member.get(str(leaf["member"]), {}):
+                    negatives.add(name, *_leaf_arrays(str(leaf["member"]), str(leaf["object_id"]),
+                                                      leaf["tf_mm_total"], meshes_by_member), after=after)
+            groups[id(listed)] = negatives, []
+        groups[id(listed)][1].append(part)
+    kept = []
+    for negatives, group in groups.values():
+        for index, part in enumerate(group):
+            member, oid = str(part["leaf_member"]), str(part["leaf_obj_id"])
+            ranges = part_kinds.get(oid, {}).get("ranges", [])
+            changes = any(kind != PART for *_, kind, _name in ranges)
+            if not (negatives or changes) or oid not in meshes_by_member.get(member, {}):
+                kept.append(part)
+                continue
+            label = str(part["label"])
+            points, faces = _leaf_arrays(member, oid, part["tf_mm_total"], meshes_by_member)
+            if changes:
+                points, faces = part["mesh"] = printable_mesh(points, faces, ranges, notes, name=label)
+            result = negatives.cut(label, points, faces, index=index) if len(faces) else None
+            if result is not None:
+                points, faces = part["mesh"] = result[:2]
+            if len(faces):
+                kept.append(part)
+        negatives.report()
+    if not kept:
+        raise RuntimeError("Nothing is left to print: helper shapes or negative parts take up the whole model.")
+    return kept
 
 
 def _fmt_f(value: float) -> str:
@@ -658,6 +749,7 @@ def _write_normalized_3mf(
     source_name: str,
     parts: List[Dict[str, object]],
     meshes_by_member: Dict[str, Dict[str, Dict[str, object]]],
+    notes: Optional[List[str]] = None,
 ) -> None:
     tmp_xml = tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8", newline="\n")
     tmp_xml_path = tmp_xml.name
@@ -671,16 +763,16 @@ def _write_normalized_3mf(
     w('  <metadata name="LayerLoomNormalized">1</metadata>\n')
     w(f'  <metadata name="LayerLoomNormalizedVersion">{NORMALIZED_FORMAT_VERSION}</metadata>\n')
     w(f'  <metadata name="LayerLoomNormalizedSource">{_xml_text(source_name)}</metadata>\n')
+    if notes:
+        w(f'  <metadata name="LayerLoomImportNotes">{_xml_text(json.dumps(notes))}</metadata>\n')
     w("  <resources>\n")
 
     for out_id, part in enumerate(parts, start=1):
         label = str(part["label"])
         member = str(part["leaf_member"])
         leaf_id = str(part["leaf_obj_id"])
-        tf12 = part["tf_mm_total"]
         metadata = dict(part.get("metadata") or {})
-        mesh_meta = meshes_by_member.get(member, {}).get(leaf_id)
-        if not mesh_meta:
+        if not meshes_by_member.get(member, {}).get(leaf_id):
             continue
 
         w(f'    <object id="{out_id}" type="model" name="{_xml_attr(label)}">\n')
@@ -697,26 +789,17 @@ def _write_normalized_3mf(
             w("      </metadatagroup>\n")
         w("      <mesh>\n")
         w("        <vertices>\n")
-
-        with open(str(mesh_meta["v_path"]), "rb") as vf:
-            vmm = mmap.mmap(vf.fileno(), 0, access=mmap.ACCESS_READ)
-            for i in range(int(mesh_meta["v_count"])):
-                off = i * 12
-                x, y, z = struct.unpack_from("<3f", vmm, off)
-                X, Y, Z = apply_tf_to_point(tf12, x, y, z)
-                w(f'          <vertex x="{_fmt_f(X)}" y="{_fmt_f(Y)}" z="{_fmt_f(Z)}"/>\n')
-            vmm.close()
+        points, faces = part.get("mesh") or _leaf_arrays(member, leaf_id, part["tf_mm_total"], meshes_by_member)
+        for at in range(0, len(points), 65536):
+            for x, y, z in points[at:at + 65536].tolist():
+                w(f'          <vertex x="{_fmt_f(x)}" y="{_fmt_f(y)}" z="{_fmt_f(z)}"/>\n')
 
         w("        </vertices>\n")
         w("        <triangles>\n")
 
-        with open(str(mesh_meta["t_path"]), "rb") as tf:
-            tmm = mmap.mmap(tf.fileno(), 0, access=mmap.ACCESS_READ)
-            for i in range(int(mesh_meta["t_count"])):
-                off = i * 12
-                a, b, c = struct.unpack_from("<3I", tmm, off)
+        for at in range(0, len(faces), 65536):
+            for a, b, c in faces[at:at + 65536].tolist():
                 w(f'          <triangle v1="{a}" v2="{b}" v3="{c}"/>\n')
-            tmm.close()
 
         w("        </triangles>\n")
         w("      </mesh>\n")
@@ -766,14 +849,14 @@ def normalize_3mf_import(path: str, *, cache_dir: str | None = None) -> Normaliz
 
     st = os.stat(source_path)
     token = hashlib.md5(
-        f"{source_path}|{int(st.st_size)}|{int(getattr(st, 'st_mtime_ns', int(st.st_mtime * 1_000_000_000)))}".encode("utf-8")
+        f"{source_path}|{int(st.st_size)}|{int(getattr(st, 'st_mtime_ns', int(st.st_mtime * 1_000_000_000)))}|{_CACHE_VERSION}".encode("utf-8")
     ).hexdigest()[:12]
     base = os.path.splitext(os.path.basename(source_path))[0]
     output_dir = tempfile.gettempdir() if cache_dir is None else os.path.abspath(cache_dir)
     os.makedirs(output_dir, exist_ok=True)
     out_path = os.path.join(output_dir, f"layerloom_normalized_{base}_{token}.3mf")
     if os.path.exists(out_path) and _is_layerloom_normalized(out_path):
-        return NormalizedImportResult(out_path, _read_normalized_records(out_path), [])
+        return NormalizedImportResult(out_path, _read_normalized_records(out_path), _read_import_notes(out_path))
 
     warnings: List[str] = []
     tmp_root = tempfile.mkdtemp(prefix="layerloom_import_norm_")
@@ -786,6 +869,7 @@ def normalize_3mf_import(path: str, *, cache_dir: str | None = None) -> Normaliz
             if not root_member:
                 raise RuntimeError("No 3D model member could be found in the 3MF package.")
             vendor_settings = _read_vendor_model_settings(zf)
+            part_kinds = read_part_kinds(zf)
 
             models: Dict[str, Dict[str, object]] = {}
             queue: deque[str] = deque([root_member])
@@ -819,13 +903,15 @@ def normalize_3mf_import(path: str, *, cache_dir: str | None = None) -> Normaliz
                 )
                 meshes_by_member[member] = mesh_pass["meshes"]
 
-        parts = _flatten_parts(models, root_member, warnings, vendor_settings=vendor_settings)
+        parts = _flatten_parts(models, root_member, warnings, vendor_settings=vendor_settings, part_kinds=part_kinds)
+        parts = _apply_part_kinds(parts, meshes_by_member, part_kinds, warnings)
         _write_normalized_3mf(
             out_path,
             title=f"LayerLoom normalized import: {os.path.basename(source_path)}",
             source_name=os.path.basename(source_path),
             parts=parts,
             meshes_by_member=meshes_by_member,
+            notes=warnings,
         )
 
         records = [

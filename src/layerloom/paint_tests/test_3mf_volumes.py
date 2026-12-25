@@ -97,7 +97,7 @@ def test_components_reflection_instances_and_paint(tmp_path):
             assert np.all(m.face_rgba[~blue] == [255, 0, 0, 255])
 
 
-@pytest.mark.parametrize("kind", ["SupportEnforcer", "SupportBlocker", "ParameterModifier", "NegativeVolume"])
+@pytest.mark.parametrize("kind", ["SupportEnforcer", "SupportBlocker", "ParameterModifier"])
 def test_exclude_controls_and_their_vertices(tmp_path, kind):
     doc = project(tmp_path, kind=kind)
     assert [m.name for m in doc.meshes] == ["part1"] * 2

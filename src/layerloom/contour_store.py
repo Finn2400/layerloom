@@ -12,6 +12,7 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 import hashlib
+import itertools
 import math
 import os
 import posixpath
@@ -25,11 +26,14 @@ import zipfile
 from lxml import etree
 import numpy as np
 
+from .negative_parts import HELPER, HELPER_NOTE, NEGATIVE, PART, NegativeParts, printable_mesh, read_part_kinds
 from .tokens import PAT_TAG_RE, NO_WEAVE_TAG_RE, token_is_valid
 
 IDENTITY = np.eye(4, dtype=np.float64)
 UNITS = {"micron": .001, "millimeter": 1., "centimeter": 10.,
          "inch": 25.4, "foot": 304.8, "meter": 1000.}
+# Cutting out a negative part is the one step that loads a whole part.
+CUT_BYTES_PER_TRIANGLE = 1100
 _VERTEX = struct.Struct("<3d")
 _FACE = struct.Struct("<3Q")
 
@@ -158,6 +162,7 @@ class _VertexReader:
 class TriangleStore:
     """Index a prepared 3MF without loading any whole mesh into memory.
 
+    Parts that a slicer's negative parts cut into are the exception.
     The context owns a private directory beneath ``work_dir`` and removes it on
     exit (also on initialization failure). ``iter_vertices`` / ``iter_faces``
     preserve source indexing for streaming NOWEAVE parts. ``iter_triangles``
@@ -174,6 +179,7 @@ class TriangleStore:
         if self.reserve_disk_bytes < 0:
             raise ValueError("Disk reserve cannot be negative")
         self.parts = []
+        self.notes = []
         self.bounds = np.array([[np.inf] * 3, [-np.inf] * 3])
         self.triangle_count = 0
         self.source_sha256 = ""
@@ -182,6 +188,7 @@ class TriangleStore:
         self._models = {}
         self._metadata_bytes = 0
         self._parsed_records = 0
+        self._cut_numbers = itertools.count(1)
         self._closed = False
         try:
             self.work_dir.mkdir(parents=True, exist_ok=True)
@@ -415,7 +422,8 @@ class TriangleStore:
         return {"objects": objects, "builds": builds, "children": children,
                 "unit": unit, "build_items_seen": build_items_seen, "materials": materials}
 
-    def _leaves(self, member, oid, matrix, inherited_label, inherited_run, inherited_noweave, trail):
+    def _leaves(self, member, oid, matrix, inherited_label, inherited_run, inherited_noweave, trail,
+                kinds=None, kind=(PART, "")):
         key = (member, oid)
         if key in trail:
             raise ValueError("Cycle in 3MF component graph")
@@ -432,13 +440,56 @@ class TriangleStore:
         noweave = (bool(NO_WEAVE_TAG_RE.search(label)) or inherited_noweave
                    or obj.metadata.get('noweave', '').lower() in {'1', 'true', 'yes'})
         if obj.has_mesh:
-            yield obj, member, matrix, label, run, noweave
+            yield obj, member, matrix, label, run, noweave, kind
             return
         if not obj.components:
             raise ValueError(f"Object {member}:{oid} has no mesh or components")
         for child_member, child_oid, tf in obj.components:
             yield from self._leaves(child_member, child_oid, matrix @ tf, label, run,
-                                    noweave, trail | {key})
+                                    noweave, trail | {key}, kind=(kinds or {}).get(child_oid, kind))
+
+    def _placed_arrays(self, mesh, matrix):
+        """All points and outward-facing triangles of one stored mesh."""
+        points = np.fromfile(mesh.vertex_path, dtype="<f8").reshape(-1, 3) @ matrix[:3, :3].T + matrix[:3, 3]
+        faces = np.fromfile(mesh.face_path, dtype="<u8").reshape(-1, 3).astype(np.int64)
+        return points, faces[:, ::-1] if np.linalg.det(matrix[:3, :3]) < 0 else faces
+
+    def _apply_part_kinds(self, parts, negatives, kinds):
+        """The parts of one object without Prusa's helper volumes and with negative parts cut out."""
+        ranges = [kinds.get(part.source_object_id, {}).get("ranges", []) for part in parts]
+        changes = [any(row[2] != PART for row in rows) for rows in ranges]
+        if not negatives and not any(changes):
+            return parts
+        needed = CUT_BYTES_PER_TRIANGLE * (sum(obj.triangle_count for _, obj, _, _ in negatives) +
+                                           max(part.triangle_count for part in parts)) if parts else 0
+        if needed > self.memory_budget_mib * 1024**2:
+            raise MemoryError(f"Cutting out the negative parts needs about {needed / 1024**2:,.0f} MiB. "
+                              "Raise the memory budget, or apply them in the slicer first.")
+        cutters = NegativeParts(self.notes)
+        for name, obj, matrix, after in negatives:
+            cutters.add(name, *self._placed_arrays(obj, matrix), after=after)
+        kept = []
+        for index, part in enumerate(parts):
+            mesh = None
+            points, faces = self._placed_arrays(part, part.transform)
+            if changes[index]:
+                points, faces = mesh = printable_mesh(points, faces, ranges[index], self.notes, name=part.label)
+            result = cutters.cut(part.label, points, faces, index=index) if len(faces) else None
+            if result is not None:
+                points, faces = mesh = result[:2]
+            if not len(faces):
+                continue
+            if mesh is not None:
+                self._check_disk(points.nbytes + faces.nbytes)
+                number = next(self._cut_numbers)
+                part.vertex_path = self._directory / f"cut_{number}.vertices"
+                part.face_path = self._directory / f"cut_{number}.faces"
+                points.astype("<f8").tofile(part.vertex_path)
+                faces.astype("<u8").tofile(part.face_path)
+                part.vertex_count, part.triangle_count, part.transform = len(points), len(faces), IDENTITY.copy()
+            kept.append(part)
+        cutters.report()
+        return kept
 
     def _source_appearance(self, obj, member, sidecar):
         if obj.nonuniform_properties:
@@ -474,6 +525,7 @@ class TriangleStore:
             self._metadata(sum(len(n.encode()) + 256 for n in zf.namelist()))
             root = self._root_member(zf)
             vendors = self._vendor_settings(zf)
+            kinds = read_part_kinds(zf)
             todo = deque([root])
             while todo:
                 name = todo.popleft()
@@ -490,8 +542,17 @@ class TriangleStore:
         for oid, matrix, build_label in builds:
             sidecar = vendors.get(oid, {})
             label = build_label or sidecar.get("name", "")
-            for obj, member, tf, leaf_label, run, noweave in self._leaves(
-                    root, oid, matrix, label, _token(label), bool(NO_WEAVE_TAG_RE.search(label)), set()):
+            placed, negatives = [], []
+            for obj, member, tf, leaf_label, run, noweave, (kind, kind_name) in self._leaves(
+                    root, oid, matrix, label, _token(label), bool(NO_WEAVE_TAG_RE.search(label)), set(),
+                    kinds.get(oid, {}).get("parts")):
+                if kind == HELPER:
+                    if HELPER_NOTE not in self.notes:
+                        self.notes.append(HELPER_NOTE)
+                    continue
+                if kind == NEGATIVE:
+                    negatives.append((kind_name, obj, tf, len(placed)))
+                    continue
                 vendor_label = sidecar.get("parts", {}).get(obj.id, "")
                 if not _token(leaf_label) and vendor_label:
                     leaf_label = vendor_label
@@ -499,10 +560,13 @@ class TriangleStore:
                     noweave = noweave or bool(NO_WEAVE_TAG_RE.search(vendor_label))
                 self._metadata(1024 + len(leaf_label.encode()))
                 source_color, source_extruder = self._source_appearance(obj, member, sidecar) if noweave else (None, None)
-                self.parts.append(StoredPart(len(self.parts) + 1, leaf_label, None if noweave else (run or "cmy"),
+                placed.append(StoredPart(len(self.parts) + len(placed) + 1, leaf_label, None if noweave else (run or "cmy"),
                     noweave, obj.vertex_count, obj.triangle_count, member, obj.id,
                     obj.vertex_path, obj.face_path, tf,
                     source_color=source_color, source_extruder=source_extruder))
+            self.parts.extend(self._apply_part_kinds(placed, negatives, kinds))
+            for number, part in enumerate(self.parts, 1):
+                part.id = number
         if not self.parts:
             raise ValueError("3MF contains no printable mesh parts")
         # Metadata graph is no longer needed once instances have been resolved.
