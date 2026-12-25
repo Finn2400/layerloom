@@ -13,7 +13,6 @@ import itertools
 import json
 import math
 import os
-from functools import lru_cache
 from pathlib import Path
 import posixpath
 import re
@@ -23,6 +22,7 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
+from .mesh_xml import ABSENT, read_model
 from .negative_parts import NEGATIVE, PART, NegativeParts, part_kind
 from .paint_model import PaintDocument, PaintMesh
 from .publish import atomic_output
@@ -315,25 +315,45 @@ def decode_paint_annotation(code: str, face: tuple[int, int, int], midpoint) -> 
     return leaves
 
 
-def _conform_faces(faces, colors, midpoint_indices):
+def _with_pieces(faces, colors, pieces):
+    """Put the pieces of split faces in the places of those faces.
+
+    ``pieces`` gives the new faces and their colors for each row that was split.
+    """
+    if not pieces:
+        return faces, colors
+    rows = np.array(sorted(pieces))
+    count = np.ones(len(faces), np.int64)
+    count[rows] = [len(pieces[row][0]) for row in rows]
+    split = np.zeros(len(faces), bool)
+    split[rows] = True
+    split = np.repeat(split, count)
+    faces, colors = np.repeat(faces, count, axis=0), np.repeat(colors, count, axis=0)
+    faces[split] = np.concatenate([pieces[row][0] for row in rows])
+    colors[split] = np.concatenate([pieces[row][1] for row in rows])
+    return faces, colors
+
+
+def _conform_faces(faces, colors, midpoints, point_count):
     """Refine neighboring faces using existing edge midpoints; preserve shape."""
-    out_faces, out_colors = [], []
-    pending = list(zip(faces, colors))
-    while pending:
-        face, color = pending.pop()
-        face = tuple(face)
-        edges = [(face[i], face[(i + 1) % 3]) for i in range(3)]
-        known = [tuple(sorted(e)) in midpoint_indices for e in edges]
-        count = sum(known)
-        if not count:
-            out_faces.append(face)
-            out_colors.append(color)
-            continue
-        special = ((known.index(True) + 2) % 3 if count == 1 else
-                   (known.index(False) + 2) % 3 if count == 2 else 0)
-        children = _split_children(face, count, special, lambda a, b: midpoint_indices[tuple(sorted((a, b)))])
-        pending.extend((child, color) for child in children)
-    return out_faces, out_colors
+    edges = np.sort(faces[:, [[0, 1], [1, 2], [2, 0]]], axis=2)
+    known = np.array(list(midpoints)) @ [point_count, 1]
+    touched = np.isin(edges @ [point_count, 1], known).any(axis=1)
+    pieces = {}
+    for row in np.flatnonzero(touched).tolist():
+        pending, done = [tuple(faces[row].tolist())], []
+        while pending:
+            face = pending.pop()
+            sides = [tuple(sorted((face[i], face[(i + 1) % 3]))) in midpoints for i in range(3)]
+            count = sum(sides)
+            if not count:
+                done.append(face)
+                continue
+            special = ((sides.index(True) + 2) % 3 if count == 1 else
+                       (sides.index(False) + 2) % 3 if count == 2 else 0)
+            pending.extend(_split_children(face, count, special, lambda a, b: midpoints[tuple(sorted((a, b)))]))
+        pieces[row] = done, np.repeat(colors[row:row + 1], len(done), axis=0)
+    return _with_pieces(faces, colors, pieces)
 
 
 def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> PaintDocument:
@@ -355,18 +375,19 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
                     break
         models = {}
         image_cache = {}
-        property_entries = {}
         declared_colors = {}
         keys = itertools.count()
 
         def model(member):
             if member not in models:
                 _load_stage(stage, "Reading 3MF geometry…")
-                root = ET.fromstring(z.read(member))
+                with z.open(member) as stream:
+                    root, geometry = read_model(stream)
                 resources = root.find("c:resources", NS)
                 if resources is None:
                     raise ValueError(f"No 3MF resources in {member}")
-                models[member] = (root, {r.get("id"): r for r in resources}, _units(root.get("unit", "millimeter")))
+                models[member] = (root, {r.get("id"): r for r in resources},
+                                  _units(root.get("unit", "millimeter")), geometry)
             return models[member]
 
         def slot_color(slot, fallback):
@@ -377,35 +398,25 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
                 raise ValueError(f"Paint references filament slot {slot}, but the 3MF contains only {len(palette)} filament colors. Save a full slicer project including its settings.")
             return palette[slot - 1]
 
-        def property_color(member, resources, pid, indices, fallback):
-            if pid is None:
-                return fallback
-            return resolved_property_color(member, str(pid), tuple(indices))
-
-        # A material or flat-color index commonly repeats across millions of
-        # faces. Decode and sample each property only once while bounding the
-        # cache for files with unique texture coordinates on every triangle.
-        @lru_cache(maxsize=4096)
-        def resolved_property_color(member, pid, indices):
+        def property_colors(member, pid, corners):
+            """One color per triangle, from the properties at its three corners."""
             resources = model(member)[1]
             resource = resources.get(str(pid))
             if resource is None:
                 raise ValueError(f"Missing 3MF color property resource {pid}")
             kind = _tag(resource)
-            key = (member, pid)
-            if key not in property_entries:
-                property_entries[key] = list(resource)
-            entries = property_entries[key]
-            if any(index < 0 or index >= len(entries) for index in indices):
+            if corners.min() < 0 or corners.max() >= len(resource):
                 raise ValueError("3MF color property index is invalid")
+            used = np.zeros(len(resource), bool)
+            used[corners] = True
+            entries = [resource[i] for i in np.flatnonzero(used)]
+            corners = (np.cumsum(used) - 1)[corners]
             if kind in ("colorgroup", "basematerials"):
-                try:
-                    colors = [_hex_rgba(entries[i].get("color" if kind == "colorgroup" else "displaycolor")) for i in indices]
-                except (IndexError, TypeError) as exc:
-                    raise ValueError("3MF color property index is invalid") from exc
-                if not all(np.array_equal(colors[0], c) for c in colors[1:]):
+                attribute = "color" if kind == "colorgroup" else "displaycolor"
+                colors = np.array([_hex_rgba(entry.get(attribute)) for entry in entries])[corners]
+                if (colors != colors[:, :1]).any():
                     _warn(warnings, "Per-corner 3MF gradients were sampled to one average color per triangle.")
-                return np.rint(np.mean(colors, axis=0)).astype(np.uint8)
+                return np.rint(colors.mean(axis=1)).astype(np.uint8)
             if kind == "texture2dgroup":
                 from PIL import Image
                 texture = resources.get(resource.get("texid"))
@@ -415,26 +426,48 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
                 if tex_member not in image_cache:
                     image_cache[tex_member] = np.asarray(Image.open(io.BytesIO(z.read(tex_member))).convert("RGBA"))
                 image = image_cache[tex_member]
-                uv = np.mean([[float(entries[i].get("u", "0")), float(entries[i].get("v", "0"))] for i in indices], axis=0)
+                uv = np.array([[float(entry.get("u", "0")), float(entry.get("v", "0"))] for entry in entries])
+                if not np.isfinite(uv).all():
+                    raise ValueError("3MF texture coordinates must be finite numbers")
+                uv = uv[corners].mean(axis=1)
                 for axis, name in enumerate(("tilestyleu", "tilestylev")):
                     style = texture.get(name, "wrap")
                     if style == "wrap":
-                        uv[axis] %= 1.
+                        uv[:, axis] %= 1.
                     elif style == "mirror":
-                        uv[axis] = 1. - abs((uv[axis] % 2.) - 1.)
+                        uv[:, axis] = 1. - abs((uv[:, axis] % 2.) - 1.)
                     else:
-                        uv[axis] = np.clip(uv[axis], 0., 1.)
-                y = int(round((1 - uv[1]) * (image.shape[0] - 1)))
-                x = int(round(uv[0] * (image.shape[1] - 1)))
+                        uv[:, axis] = np.clip(uv[:, axis], 0., 1.)
+                y = np.rint((1 - uv[:, 1]) * (image.shape[0] - 1)).astype(np.int64)
+                x = np.rint(uv[:, 0] * (image.shape[1] - 1)).astype(np.int64)
                 _warn(warnings, "3MF textures were sampled at triangle centers; texture detail smaller than a triangle is not retained.")
-                return image[y, x].copy()
+                return image[y, x]
             raise ValueError(f"Unsupported 3MF surface property {kind!r}; export flat colors or a texture first")
+
+        def surface_colors(member, obj, properties, count, fallback):
+            """One color per triangle: from its own property, else its object's, else the filament's."""
+            if properties is None:
+                properties = np.full((1, 4), ABSENT)
+            pid, p1, p2, p3 = properties.T
+            if obj.get("pid") is not None:
+                pid = np.where(pid == ABSENT, int(obj.get("pid")), pid)
+            p1 = np.where(p1 == ABSENT, int(obj.get("pindex", "0")), p1)
+            corners = np.column_stack((p1, np.where(p2 == ABSENT, p1, p2), np.where(p3 == ABSENT, p1, p3)))
+            colors = np.tile(fallback, (len(pid), 1))
+            for number in np.unique(pid[pid != ABSENT]).tolist():
+                chosen = pid == number
+                colors[chosen] = property_colors(member, number, corners[chosen])
+            return colors if len(colors) == count else np.repeat(colors, count, axis=0)
+
+        def check_corners(triangles, mesh):
+            if triangles.min() < 0 or triangles.max() >= len(mesh.vertices):
+                raise ValueError("3MF triangle references an invalid vertex")
 
         def bare_geometry(member, oid, world, chain):
             """Points and triangles of an object that is cut out, not printed."""
             if (member, oid) in chain:
                 raise ValueError("Cyclic 3MF component reference")
-            _root, resources, unit = model(member)
+            _root, resources, unit, geometry = model(member)
             obj = resources.get(oid)
             if obj is None or _tag(obj) != "object":
                 raise ValueError(f"Missing 3MF object {oid} in {member}")
@@ -442,12 +475,10 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
                 target = component.get(f"{{{PROD}}}path") or component.get("path")
                 yield from bare_geometry(_package_member(member, target) if target else member, component.get("objectid"),
                                          world @ _transform(component.get("transform"), unit), chain + ((member, oid),))
-            points = [[float(v.get(a)) * unit for a in ("x", "y", "z")] for v in obj.iterfind("c:mesh/c:vertices/c:vertex", NS)]
-            faces = [[int(t.get(k)) for k in ("v1", "v2", "v3")] for t in obj.iterfind("c:mesh/c:triangles/c:triangle", NS)]
-            if faces:
-                if np.min(faces) < 0 or np.max(faces) >= len(points):
-                    raise ValueError("3MF triangle references an invalid vertex")
-                yield np.array(points) @ world[:3, :3].T + world[:3, 3], np.array(faces)
+            mesh = geometry.get(obj.find("c:mesh", NS))
+            if mesh is not None and len(mesh.triangles):
+                check_corners(mesh.triangles, mesh)
+                yield mesh.vertices * unit @ world[:3, :3].T + world[:3, 3], mesh.triangles
 
         def cut_out(negatives, first):
             """Cut negative parts out of the parts this object added from ``first`` on."""
@@ -472,7 +503,7 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
             identity = (member, oid)
             if identity in chain:
                 raise ValueError("Cyclic 3MF component reference")
-            root, resources, unit = model(member)
+            _root, resources, unit, geometry = model(member)
             obj = resources.get(oid)
             if obj is None or _tag(obj) != "object":
                 raise ValueError(f"Missing 3MF object {oid} in {member}")
@@ -503,21 +534,19 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
                     visit(child_member, child_id, placed, child_info, chain + (identity,))
                 if negatives:
                     cut_out(negatives, first)
-            geo = obj.find("c:mesh", NS)
-            if geo is None:
+            mesh = geometry.get(obj.find("c:mesh", NS))
+            if mesh is None or not len(mesh.vertices) or not len(mesh.triangles):
                 return
-            vs, ts = geo.find("c:vertices", NS), geo.find("c:triangles", NS)
-            if vs is None or ts is None or not len(vs) or not len(ts):
-                return
-            _load_stage(stage, f"Reading part {len(meshes) + 1}: {len(ts):,} triangles…")
-            vertices = [np.array([float(v.get(a)) * unit for a in ("x", "y", "z")]) for v in vs]
-            midpoints = {}
+            _load_stage(stage, f"Reading part {len(meshes) + 1}: {len(mesh.triangles):,} triangles…")
+            vertices = mesh.vertices * unit
+            midpoints, added = {}, []
 
             def midpoint(a, b):
                 key = tuple(sorted((a, b)))
                 if key not in midpoints:
-                    midpoints[key] = len(vertices)
-                    vertices.append((vertices[a] + vertices[b]) * .5)
+                    midpoints[key] = len(vertices) + len(added)
+                    ends = [vertices[i] if i < len(vertices) else added[i - len(vertices)] for i in (a, b)]
+                    added.append((ends[0] + ends[1]) * .5)
                 return midpoints[key]
 
             base = DEFAULT_RGBA
@@ -526,38 +555,37 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
                     base = _hex_rgba(md.text)
             base = slot_color(config.get("extruder"), base)
             ranges = own.get("ranges", [])
-            object_pid, object_pi = obj.get("pid"), int(obj.get("pindex", "0"))
             groups, cutters = [], []
-            for first, last, info in _volume_ranges(ranges, len(ts), warnings):
+            for first, last, info in _volume_ranges(ranges, len(mesh.triangles), warnings):
+                faces = mesh.triangles[first:last + 1]
                 if part_kind(info.get("volume_type")) == NEGATIVE:
-                    cutters.append((info.get("name"), [[int(t.get(k)) for k in ("v1", "v2", "v3")] for t in ts[first:last + 1]], len(groups)))
+                    cutters.append((info.get("name"), faces, len(groups)))
                     continue
-                volume_base = slot_color(info.get("extruder"), base)
-                faces, colors = [], []
-                groups.append((first, last, info, faces, colors))
-                for ti in range(first, last + 1):
-                    tri = ts[ti]
-                    face = tuple(int(tri.get(k)) for k in ("v1", "v2", "v3"))
-                    if min(face) < 0 or max(face) >= len(vs):
-                        raise ValueError("3MF triangle references an invalid vertex")
-                    p1 = int(tri.get("p1", str(object_pi)))
-                    indices = [p1, int(tri.get("p2", str(p1))), int(tri.get("p3", str(p1)))]
-                    default = property_color(member, resources, tri.get("pid", object_pid), indices, volume_base)
-                    annotation = next((value for key, value in tri.attrib.items() if key.rsplit("}", 1)[-1] in ("paint_color", "mmu_segmentation") and value), "")
-                    if annotation:
-                        statistics["paint_annotations"] += 1
-                        leaves = decode_paint_annotation(annotation, face, midpoint)
-                        statistics["paint_split_annotations"] += int(len(leaves) > 1)
-                    else:
-                        leaves = [(face, 0)]
-                    for leaf, state in leaves:
-                        faces.append(leaf)
-                        colors.append(slot_color(state, default))
+                check_corners(faces, mesh)
+                properties = None if mesh.properties is None else mesh.properties[first:last + 1]
+                colors = surface_colors(member, obj, properties, len(faces), slot_color(info.get("extruder"), base))
+                split = []
+                for code, numbers in mesh.paint.items():
+                    rows = numbers[(numbers >= first) & (numbers <= last)] - first
+                    statistics["paint_annotations"] += len(rows)
+                    if code[-1] not in "048Cc":  # The last digit describes the whole triangle.
+                        split.extend((row, code) for row in rows.tolist())
+                    elif len(rows):
+                        [(_face, state)] = decode_paint_annotation(code, (0, 1, 2), None)
+                        if state:
+                            colors[rows] = slot_color(state, base)
+                pieces = {}
+                for row, code in sorted(split):
+                    leaves = decode_paint_annotation(code, tuple(faces[row].tolist()), midpoint)
+                    pieces[row] = ([leaf for leaf, _state in leaves],
+                                   [slot_color(state, colors[row]) for _leaf, state in leaves])
+                statistics["paint_split_annotations"] += len(pieces)
+                groups.append((first, last, info, *_with_pieces(faces, colors, pieces)))
             if midpoints:
                 _load_stage(stage, f"Preparing painted triangle boundaries for part {len(meshes) + 1}…")
+                vertices = np.concatenate((vertices, added))
             # Volume matrices describe source placement already baked into
             # the mesh. Apply only the component/build transform, once.
-            vertices = np.asarray(vertices)
             world_vertices = vertices @ world[:3, :3].T + world[:3, 3]
             if not np.isfinite(world_vertices).all():
                 raise ValueError("3MF vertices contain non-finite values")
@@ -567,9 +595,8 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
             for number, (first, last, info, faces, colors) in enumerate(groups, 1):
                 # Share edge splits across ranges, keeping colors with their leaves.
                 if midpoints:
-                    faces, colors = _conform_faces(faces, colors, midpoints)
-                v = world_vertices
-                f = np.asarray(faces, dtype=np.int64)
+                    faces, colors = _conform_faces(faces, colors, midpoints, len(vertices))
+                v, f = world_vertices, faces
                 name = parent
                 if len(ranges) > 1:
                     name = info.get("name") or f"{parent} (volume {number})"
@@ -586,16 +613,15 @@ def _load_3mf(path: Path, *, stage: Callable[[str], None] | None = None) -> Pain
                         "extruder": int(info.get("extruder") or 0) or int(config.get("extruder") or 0),
                     }
                 declared_colors[key] = slot_color(info.get("extruder"), base)
-                meshes.append(PaintMesh(key, name, v, f, np.asarray(colors, dtype=np.uint8)))
+                meshes.append(PaintMesh(key, name, v, f, colors))
             if cutters:
                 negatives = NegativeParts(warnings)
                 for name, faces, after in cutters:
-                    if np.min(faces) < 0 or np.max(faces) >= len(vs):
-                        raise ValueError("3MF triangle references an invalid vertex")
+                    check_corners(faces, mesh)
                     negatives.add(name, world_vertices, faces, after=after)
                 cut_out(negatives, first_mesh)
 
-        root, resources, unit = model(root_member)
+        root, _resources, unit, _geometry = model(root_member)
         build = root.find("c:build", NS)
         if build is None:
             raise ValueError("3MF has no build section")
