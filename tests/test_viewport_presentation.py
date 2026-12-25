@@ -7,6 +7,7 @@ import pytest
 
 pytestmark = pytest.mark.skipif(os.environ.get('LAYERLOOM_RUN_DESKTOP_INTEGRATION') != '1',
                                 reason='Requires a native Qt/VTK display')
+_applications = []  # Qt crashes if its application goes before the native widgets.
 
 
 def test_production_startup_and_mode_changes_preserve_live_presentation():
@@ -19,6 +20,7 @@ def test_production_startup_and_mode_changes_preserve_live_presentation():
     # Bare QtAssignColorsApp construction alone missed the issue: reproduce the
     # actual startup factory, styling, initialized GL context and reparenting.
     app, window = _load_current_gui_module().create_main_window()
+    _applications.append(app)
     window.show(); window.raise_()
     assert QtTest.QTest.qWaitForWindowExposed(window, 5000)
     controller = window._desktop_controller

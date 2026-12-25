@@ -91,6 +91,18 @@ def test_windows_lock_codes_count_as_blocked(tmp_path, monkeypatch, winerror):
     assert publish.publish_file(staged, output, allow_new_name=True).name == "model (2).3mf"
 
 
+def test_a_file_that_another_program_has_open(tmp_path):
+    """Nothing is simulated here: Windows refuses to replace an open file, other systems replace it."""
+    staged, output = tmp_path / "staged", tmp_path / "model.3mf"
+    staged.write_bytes(b"new")
+    output.write_bytes(b"old")
+    with open(output, "rb") as other_program:
+        saved = publish.publish_file(staged, output, allow_new_name=True)
+        assert other_program.read() == b"old"
+    expected = {"model.3mf": b"old", "model (2).3mf": b"new"} if os.name == "nt" else {"model.3mf": b"new"}
+    assert _files(tmp_path) == expected and saved.read_bytes() == b"new"
+
+
 def test_other_failures_are_reported_at_once(tmp_path, monkeypatch, no_waiting):
     staged, output = tmp_path / "staged", tmp_path / "model.3mf"
     staged.write_bytes(b"new")
