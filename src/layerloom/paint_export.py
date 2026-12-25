@@ -355,7 +355,8 @@ def _layer_domain(cross_section: Any, *, precision: float, layer_index: int,
     ``shown_elsewhere`` can allow a loss: see ``_printed_in_other_layers``.
     """
     original = planar_region(cross_section, precision=0.0)
-    domain = shapely.set_precision(original, precision)
+    # Points that only divide a straight edge would become tiny bends.
+    domain = shapely.set_precision(shapely.simplify(original, precision / 4), precision)
     if original.is_empty:
         return domain
     # Drop the precision model, not coordinates, for the overlap measurement.
@@ -391,29 +392,106 @@ def _printed_in_other_layers(island: Any, layer: int, bodies, midpoints: np.ndar
     return False
 
 
-def _grid_pieces(region: Any, *, pitch: float, origin: np.ndarray, precision: float,
-                 control: ExportControl | None = None) -> list:
-    """Clip the global paint grid to one region; return its connected pieces."""
-    xmin, ymin, xmax, ymax = region.bounds
-    lo = np.floor((np.asarray((xmin, ymin)) - origin) / pitch).astype(int)
-    hi = np.ceil((np.asarray((xmax, ymax)) - origin) / pitch).astype(int)
-    if control is not None:
-        control.live_layer_bytes += math.prod(int(value) + 1 for value in hi - lo) * 2048
-        control.check_memory(stage="layer grid")
-    xs = origin[0] + np.arange(lo[0], hi[0] + 1) * pitch
-    ys = origin[1] + np.arange(lo[1], hi[1] + 1) * pitch
-    xx, yy = np.meshgrid(xs[:-1], ys[:-1], indexing="xy")
-    ux, uy = np.meshgrid(xs[1:], ys[1:], indexing="xy")
-    cells = shapely.box(xx.ravel(), yy.ravel(), ux.ravel(), uy.ravel())
-    cells = shapely.intersection(cells, region, grid_size=precision)
-    cells = cells[shapely.area(cells) > 0]
-    # A clipped square can contain several disconnected islands. Give each its
-    # own sample so a thin component cannot borrow a neighbor's surface color.
-    pieces = [polygon for cell in cells for polygon in polygons(cell)]
-    if control is not None:
-        control.live_layer_bytes += len(pieces) * 4096
-        control.check_memory(stage="split layer cells")
-    return pieces
+class _PaintGrid:
+    """One region divided by the global paint grid, with one sample per connected piece.
+
+    Squares inside the region are not cut at all, which saves most of the work.
+    A square on its outline can contain several disconnected islands. Each gets
+    its own sample, so a thin component cannot borrow its neighbor's color.
+    """
+
+    def __init__(self, region: Any, *, pitch: float, origin: np.ndarray, precision: float,
+                 control: ExportControl | None = None):
+        self.region = region
+        self.precision = precision
+        (xmin, ymin, xmax, ymax), (x0, y0) = region.bounds, origin
+        self.xs, self.ys = (self._lines(low, high, start, pitch) for low, high, start in
+                            ((xmin, xmax, x0), (ymin, ymax, y0)))
+        crossed = self._outline_squares(pitch)
+        rows, cols = self._inner_squares(crossed)
+        cut_rows, cut_cols = np.nonzero(crossed)
+        if control is not None:
+            control.live_layer_bytes += crossed.size * 8 + len(rows) * 128 + len(cut_rows) * 6144
+            control.check_memory(stage="layer grid")
+        squares = shapely.box(self.xs[cut_cols], self.ys[cut_rows], self.xs[cut_cols + 1], self.ys[cut_rows + 1])
+        self.pieces, cut = shapely.get_parts(shapely.intersection(squares, region, grid_size=precision), return_index=True)
+        kept = shapely.area(self.pieces) > 0
+        self.pieces, cut = self.pieces[kept], cut[kept]
+        self.whole = len(rows)
+        self.rows, self.cols = np.concatenate((rows, cut_rows[cut])), np.concatenate((cols, cut_cols[cut]))
+        centers = np.column_stack(((self.xs[cols] + self.xs[cols + 1]) / 2, (self.ys[rows] + self.ys[rows + 1]) / 2))
+        self.samples = np.concatenate((centers, shapely.get_coordinates(shapely.point_on_surface(self.pieces))))
+
+    def _lines(self, low: float, high: float, start: float, pitch: float) -> np.ndarray:
+        """Grid lines that enclose ``low`` to ``high``, rounded like all layer geometry."""
+        steps = np.arange(math.floor((low - start) / pitch), math.ceil((high - start) / pitch) + 1)
+        return shapely.get_x(shapely.set_precision(shapely.points(start + steps * pitch, 0.0), self.precision))
+
+    def _outline_squares(self, pitch: float) -> np.ndarray:
+        """Squares that the outline reaches. A few extra beside it do no harm."""
+        marked = np.zeros((len(self.ys) - 1, len(self.xs) - 1), dtype=bool)
+        lines = shapely.get_parts(shapely.segmentize(shapely.boundary(self.region), pitch))
+        points, line = shapely.get_coordinates(lines, return_index=True)
+        joined = line[1:] == line[:-1]
+        low = np.minimum(points[:-1], points[1:])[joined] - 2 * self.precision
+        high = np.maximum(points[:-1], points[1:])[joined] + 2 * self.precision
+        (first_col, last_col), (first_row, last_row) = (
+            [np.clip(np.searchsorted(edges, side[:, axis], side="right") - 1, 0, len(edges) - 2) for side in (low, high)]
+            for axis, edges in enumerate((self.xs, self.ys)))
+        for down in range(int((last_row - first_row).max(initial=0)) + 1):
+            for across in range(int((last_col - first_col).max(initial=0)) + 1):
+                marked[np.minimum(first_row + down, last_row), np.minimum(first_col + across, last_col)] = True
+        return marked
+
+    def _inner_squares(self, crossed: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Uncut squares inside the region. One test decides a run without outline."""
+        starts = ~crossed
+        starts[:, 1:] &= crossed[:, :-1]
+        rows, cols = np.nonzero(starts)
+        shapely.prepare(self.region)
+        inside = shapely.contains_xy(self.region, (self.xs[cols] + self.xs[cols + 1]) / 2,
+                                     (self.ys[rows] + self.ys[rows + 1]) / 2)
+        run = np.cumsum(starts).reshape(starts.shape) - 1
+        return np.nonzero(~crossed & np.append(inside, False)[run])
+
+    def areas(self, colors: np.ndarray, *, clip: bool) -> dict[Any, list]:
+        """Polygons that cover each color's share of the region.
+
+        Without ``clip``, squares on the outline stay whole and reach beyond it.
+        """
+        shape = len(self.ys) - 1, len(self.xs) - 1
+        square = self.rows * shape[1] + self.cols
+        found, codes = np.unique(colors, return_inverse=True)
+        lowest, highest = np.full(shape[0] * shape[1], len(found)), np.full(shape[0] * shape[1], -1)
+        np.minimum.at(lowest, square, codes)
+        np.maximum.at(highest, square, codes)
+        mixed = lowest[square] != highest[square]  # Islands of one square with different colors.
+        single = np.where(lowest == highest, lowest, -1).reshape(shape)
+        result = {}
+        for code, color in enumerate(found):
+            squares = self._joined(single == code)
+            if clip:
+                squares = polygons(shapely.intersection(shapely.multipolygons(squares), self.region))
+            result[color] = [*squares, *self.pieces[(mixed & (codes == code))[self.whole:]]]
+        return result
+
+    def _joined(self, marked: np.ndarray) -> np.ndarray:
+        """Marked squares as polygons. Tracing their border is far faster than merging boxes."""
+        borders = [np.empty(0, dtype=object)]
+        padded = np.pad(marked, 1)
+        for sides, along, across in ((padded, self.xs, self.ys), (padded.T, self.ys, self.xs)):
+            line, step = np.nonzero((sides[1:] != sides[:-1])[:, 1:-1])
+            if not len(line):
+                return borders[0]
+            filled = sides[line + 1, step + 1]
+            # A straight run ends at every corner, also where two squares touch only there.
+            first = np.flatnonzero(np.concatenate(([True], (np.diff(line) != 0) | (np.diff(step) != 1) | (np.diff(filled) != 0))))
+            last = np.append(first[1:], len(line)) - 1
+            ends = np.stack((along[step[first]], across[line[first]], along[step[last] + 1], across[line[first]]), axis=1)
+            borders.append(shapely.linestrings((ends if along is self.xs else ends[:, [1, 0, 3, 2]]).reshape(-1, 2, 2)))
+        areas = shapely.get_parts(shapely.polygonize(np.concatenate(borders)))
+        x, y = shapely.get_coordinates(shapely.point_on_surface(areas)).T
+        return areas[marked[np.searchsorted(self.ys, y, side="right") - 1, np.searchsorted(self.xs, x, side="right") - 1]]
 
 
 def _assign_interfaces(regions: Mapping[str, Any], outline: Any, offset: float,
@@ -429,6 +507,7 @@ def _assign_interfaces(regions: Mapping[str, Any], outline: Any, offset: float,
     printed; it joins its neighbors.
     """
     ordered = _material_order(regions)
+    # Widening also joins polygons of one material that touch each other.
     widened = [shapely.buffer(regions[token], offset, join_style="mitre") for token in ordered[:-1]]
     walls = shapely.intersection(shapely.boundary(widened), outline)
     faces = divided_faces([shapely.boundary(outline), *walls], precision)
@@ -455,18 +534,15 @@ def _partition_layer(surface: trimesh.Trimesh, face_recipes: np.ndarray,
     splits cells along the walls between parts and keeps each part's own paint.
     """
     shares, outline = ([(None, domain)], domain) if source_parts is None else source_parts.shares(domain, z)
-    pieces, owners = [], []
     if control is not None:
         control.live_layer_bytes = 0
-    for owner, region in shares:
-        clipped = _grid_pieces(region, pitch=pitch, origin=origin, precision=precision, control=control)
-        pieces.extend(clipped)
-        owners.extend([owner] * len(clipped))
-    if not pieces:
+    grids = [_PaintGrid(region, pitch=pitch, origin=origin, precision=precision, control=control)
+             for _, region in shares]
+    counts = [len(grid.samples) for grid in grids]
+    if not sum(counts):
         raise ValueError("Non-empty layer lost all cells at the selected precision")
-    samples = shapely.point_on_surface(pieces)
-    xy = shapely.get_coordinates(samples)
-    points = np.c_[xy, np.full(len(xy), z)]
+    owners = np.repeat([-1 if owner is None else owner for owner, _ in shares], counts)
+    points = np.column_stack((np.concatenate([grid.samples for grid in grids]), np.full(sum(counts), z)))
     face_indices = []
     indexed = source_parts is not None or nearest_query is not None
     batch_size = 4096 if control is None or indexed else control.nearest_batch_size(len(surface.faces))
@@ -483,18 +559,18 @@ def _partition_layer(surface: trimesh.Trimesh, face_recipes: np.ndarray,
     materials = (selected if source_colors else
                  np.asarray([recipe[layer_index % len(recipe)] for recipe in selected], dtype=object))
     tokens = sorted(set(materials))
-    regions = {}
-    pieces = np.asarray(pieces, dtype=object)
-    for token in tokens:
+    if len(tokens) == 1:  # A layer of one material is simply the outline.
+        regions = {tokens[0]: outline}
+    else:
+        shapes = defaultdict(list)
+        for grid, selection in zip(grids, np.split(materials, np.cumsum(counts)[:-1])):
+            # Squares on a wall must not reach into the neighboring part.
+            for token, areas in grid.areas(selection, clip=len(grids) > 1).items():
+                shapes[token].extend(areas)
         if control is not None:
             control.checkpoint()
-        # A layer of one material is simply the outline: nothing to merge.
-        regions[token] = (outline if len(tokens) == 1 else
-                          shapely.union_all(pieces[materials == token], grid_size=precision))
-    if len(tokens) > 1 and (interface_offset or len(shares) > 1):
-        if control is not None:
-            control.checkpoint()
-        regions = _assign_interfaces(regions, outline, interface_offset, precision)
+        regions = _assign_interfaces({token: shapely.multipolygons(shapes[token]) for token in tokens},
+                                     outline, interface_offset, precision)
     # Measure the exact region coordinates that will be extruded. Another
     # grid-snapped union can change their outline and invent (or hide) overlap.
     # Dropping the precision model leaves every coordinate unchanged.
@@ -511,7 +587,7 @@ def _partition_layer(surface: trimesh.Trimesh, face_recipes: np.ndarray,
     tolerance = max(1e-8, float(domain.area) * 1e-8)
     if interior_gap > tolerance or overlap > tolerance:
         raise ValueError(f"Layer {layer_index} has gaps/overlap after paint partitioning")
-    return regions, len(pieces), coverage, overlap, interior_gap, float(united.area)
+    return regions, sum(counts), coverage, overlap, interior_gap, float(united.area)
 
 
 def _solid_component_count(solid: mf.Manifold) -> int:

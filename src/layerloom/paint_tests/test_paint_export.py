@@ -395,14 +395,13 @@ def test_sub_layer_retention_uses_saved_recipe_global_phase(tmp_path):
 
 
 def test_fine_grid_cleanup_uses_placed_float32_spacing_without_losing_components(tmp_path):
-    import manifold3d as mf
-    # The tiny outward bump is representable near the source origin, but falls
-    # between adjacent float32 values after placement near X=128 mm. Its nearly
-    # collinear boundary triangles must be cleaned within the declared ULP bound.
-    polygon = np.array([[0, 0], [2, 0], [2, 2], [0, 2], [-0.000003, 1]], dtype=float)
-    solid = mf.CrossSection([polygon]).extrude(2)
-    data = solid.to_mesh64()
-    mesh = trimesh.Trimesh(data.vert_properties, data.tri_verts, process=False)
+    # One wall bulges by a few nanometers. That is representable near the source
+    # origin, but falls between adjacent float32 values after placement near
+    # X=128 mm. The two layers read slightly different outlines, so slivers lie
+    # between them. These must be cleaned within the declared ULP bound.
+    corners = np.array([[x, y, z] for x in (0, 2) for y in (0, 2) for z in (0, 2)], dtype=float)
+    mesh = trimesh.convex.convex_hull(np.vstack((corners, [-0.000003, 1, 0.8])))
+    assert len(mesh.vertices) == 9 and mesh.is_volume
     doc = document(mesh)
     doc.meshes[0].face_rgba[:] = [0, 255, 255, 255]
     report = export_painted_3mf(doc, tmp_path / "fine_grid.3mf", layer_height=1, pitch=0.5,
@@ -463,16 +462,15 @@ def test_placed_vertex_collision_is_corrected_without_dropping_a_material_compon
                          ids=["real-material-overlap", "real-interior-gap"])
 def test_partition_audit_rejects_genuinely_invalid_grid(left_edge, right_edge, monkeypatch):
     import shapely
-    from layerloom.paint_export import _partition_layer
+    from layerloom import paint_export
 
     domain = shapely.box(0, 0, 4, 4)
-    # Fault injection: material cells overlap by 0.2 mm, or leave an interior
+    # Fault injection: material regions overlap by 0.2 mm, or leave an interior
     # 0.2 mm gap. Neither defect may be hidden by the coordinate audit.
-    invalid_cells = np.asarray([shapely.box(0, 0, left_edge, 4),
-                                shapely.box(right_edge, 0, 4, 4)], dtype=object)
-    monkeypatch.setattr(shapely, "box", lambda *_args, **_kwargs: invalid_cells)
+    monkeypatch.setattr(paint_export, "_assign_interfaces", lambda *_args: {
+        "c": shapely.box(0, 0, left_edge, 4), "m": shapely.box(right_edge, 0, 4, 4)})
     with pytest.raises(ValueError, match="Layer 0 has gaps/overlap"):
-        _partition_layer(None, np.asarray(["c", "m"], dtype=object), domain,
+        paint_export._partition_layer(None, np.asarray(["c", "m"], dtype=object), domain,
                          z=.08, layer_index=0, pitch=2, origin=np.zeros(2),
                          precision=.001, interface_offset=0,
                          nearest_query=lambda points: (points[:, 0] >= 2).astype(int))

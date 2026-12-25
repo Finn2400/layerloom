@@ -189,6 +189,9 @@ face IDs prune tie branches without losing stable source-paint identity.
         distances[q] = best
     return (result, distances)
 
+# One pool for all parts. Its threads start with the first large batch.
+_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix='paint-search')
+
 class NearestTriangles:
     """Immutable exact BVH. No cached model data or writable JIT cache needed."""
 
@@ -230,12 +233,11 @@ class NearestTriangles:
             if self.control is not None:
                 self.control.check_memory(len(batch) * (self.stack_size * 8 + 64), stage='nearest-surface search')
             args = (self.triangles, self.ids, self.bounds, self.nodes)
-            if len(batch) < 1024:
+            if len(batch) < 64:
                 found, squared = query(*args, batch, self.tolerance, self.stack_size)
             else:
-                with ThreadPoolExecutor(max_workers=4) as pool:
-                    futures = [pool.submit(query, *args, part, self.tolerance, self.stack_size) for part in np.array_split(batch, 4)]
-                    batches = [future.result() for future in futures]
+                futures = [_POOL.submit(query, *args, part, self.tolerance, self.stack_size) for part in np.array_split(batch, 4)]
+                batches = [future.result() for future in futures]
                 found = np.concatenate([item[0] for item in batches])
                 squared = np.concatenate([item[1] for item in batches])
             result[start:start + len(batch)] = found

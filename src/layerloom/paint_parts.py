@@ -18,6 +18,17 @@ import trimesh
 from .surface_field_weave import planar_region
 
 
+def solid_section(solid, z: float, precision: float):
+    """A solid's section at ``z``, without the points that only divide a straight edge.
+
+    Every source triangle leaves a point on the section, even on flat walls.
+    Rounded to the grid, those points are no longer in line. They would stay as
+    tiny bends that slow down every later step and fill the file. Removing them
+    moves the outline by at most a quarter of the declared precision.
+    """
+    return shapely.simplify(planar_region(solid.slice(z), precision=0), precision / 4)
+
+
 def divided_faces(outlines, precision: float) -> np.ndarray:
     """All areas bounded by ``outlines``, cut in one operation.
 
@@ -88,7 +99,7 @@ class SourceParts:
         overlaps, and the outline they fill together.
         """
         reached = (self.boxes[:, 2] <= z + self.margin) & (self.boxes[:, 5] >= z - self.margin)
-        sections = {int(part): planar_region(self.solids[part].slice(z), precision=0)
+        sections = {int(part): solid_section(self.solids[part], z, self.precision)
                     for part in np.flatnonzero(reached)} if reached.sum() > 1 else {}
         sections = {part: section for part, section in sections.items() if not section.is_empty}
         if len(sections) < 2:
