@@ -1,14 +1,16 @@
-"""The array reader must give the numbers an ordinary XML tree gives, however a file is written."""
+"""Fast reading and writing must give what an ordinary XML tree gives, however a file is written."""
 
 import io
 import re
 import xml.etree.ElementTree as ET
+import zipfile
 
 import numpy as np
 import pytest
 
 from layerloom import mesh_xml
-from layerloom.mesh_xml import ABSENT, CORE, read_model
+from layerloom.mesh_xml import (ABSENT, CORE, count_entries, point_entries, read_model, read_outline, triangle_entries,
+                                write_model)
 
 SLIC3R = "http://schemas.slic3r.org/3mf/2017/06"
 POINTS = ['<vertex x="0" y="-1.5" z="2e-3"/>', '<vertex x="1E5" y="+3." z=".5"/>',
@@ -147,3 +149,98 @@ def test_a_file_that_ends_early_is_refused():
     for end in range(0, len(content), 13):
         with pytest.raises(ET.ParseError):
             read_model(io.BytesIO(content[:end]), block=50)
+
+
+def flat(element):
+    """An element with everything in it, apart from the space between elements."""
+    return element.tag, element.attrib, (element.text or "").strip(), [flat(child) for child in element]
+
+
+def written(root, lists):
+    package = io.BytesIO()
+    with zipfile.ZipFile(package, "w") as archive:
+        write_model(archive, "3D/3dmodel.model", root, lists)
+    with zipfile.ZipFile(package) as archive:
+        return archive.read("3D/3dmodel.model")
+
+
+@pytest.mark.parametrize("prefix", ["", "ns0", "m"])
+@pytest.mark.parametrize("name", [*PLAIN, *UNUSUAL])
+def test_an_outline_can_be_changed_and_written_again(name, prefix, monkeypatch):
+    # Another file may have changed ElementTree's table of prefixes.
+    monkeypatch.setattr(ET, "_namespace_map", {**ET._namespace_map})
+    ET.register_namespace("other", CORE)
+    content = model(*{**PLAIN, **UNUSUAL}[name], prefix)
+    for block in (30, 1 << 20):
+        root, lists = read_outline(io.BytesIO(content), block=block)
+        assert bool(lists) == (name in PLAIN and name != "slicer paint" or name in (
+            "order changes", "some triangles have a color", "uneven spaces", "single quotes", "empty"))
+        plain = ET.fromstring(content)
+        for changed in (root, plain):
+            changed.find(f"{{{CORE}}}metadata").text = "new title"
+            changed.find(f"{{{CORE}}}resources/{{{CORE}}}object").set("name", "\u00e9 & <b>")
+        for _again in range(2):
+            result = written(root, lists)
+            assert flat(ET.fromstring(result)) == flat(plain)
+            # Slicers do not find the model if its tags have a prefix.
+            tags = set(re.findall(rb"<([\w.:-]+)", result))
+            assert {b"model", b"mesh", b"vertices", b"triangles"} | ({b"vertex", b"triangle"} if name != "empty" else set()) <= tags
+
+
+@pytest.mark.parametrize("name", [*PLAIN, *UNUSUAL])
+def test_an_outline_counts_points_and_triangles(name):
+    content = model(*{**PLAIN, **UNUSUAL}[name])
+    for text in (True, False):
+        root, lists = read_outline(io.BytesIO(content), text=text, block=30)
+        for new, old in zip(root.iter(), (e for e in ET.fromstring(content).iter()
+                                          if lists == {} or e.tag not in (f"{{{CORE}}}vertex", f"{{{CORE}}}triangle")), strict=True):
+            assert new.tag == old.tag
+            if new.tag.endswith(("}vertices", "}triangles")):
+                assert count_entries(new, lists) == len(old)
+    assert count_entries(None, lists) == 0
+
+
+@pytest.mark.parametrize("name", [*PLAIN, *UNUSUAL])
+def test_an_outline_without_colors_keeps_the_corners(name):
+    content = model(*{**PLAIN, **UNUSUAL}[name], prefix="m")
+    root, lists = read_outline(io.BytesIO(content), colors=False)
+    if not lists:
+        pytest.skip("read as an ordinary tree")
+    new = [e.attrib for e in ET.fromstring(written(root, lists)).iter(f"{{{CORE}}}triangle")]
+    old = [e.attrib for e in ET.fromstring(content).iter(f"{{{CORE}}}triangle")]
+    assert [list(e) for e in new] == [["v1", "v2", "v3"]] * len(old)
+    assert [[int(e[k]) for k in e] for e in new] == [[int(e[k]) for k in ("v1", "v2", "v3")] for e in old]
+
+
+def test_arrays_are_written_and_read_back_exactly():
+    rng = np.random.default_rng(5)
+    points = np.vstack((rng.integers(-99, 99, (5000, 3)) / 8, np.round(rng.normal(0, 300, (5000, 3)), 9), [[-0.0, 1e-9, 1e-12]]))
+    triangles = rng.integers(0, len(points), (9000, 3)).astype(np.uint32)
+    root = ET.fromstring(model([], []))
+    lists = {element: point_entries(points) if element.tag.endswith("vertices") else triangle_entries(triangles)
+             for element in root.iter() if element.tag.endswith(("}vertices", "}triangles"))}
+    assert [count_entries(element, lists) for element in lists] == [len(points), len(triangles)] * 2
+    for _again in range(2):
+        _root, meshes = read_model(io.BytesIO(written(root, lists)))
+        for mesh in meshes.values():
+            np.testing.assert_array_equal(mesh.vertices, np.vstack((points[:-1], [[0, 1e-9, 0]])))
+            np.testing.assert_array_equal(mesh.triangles, triangles)
+
+
+def test_empty_arrays_are_written_as_empty_lists():
+    root = ET.fromstring(model([], []))
+    lists = {element: point_entries(np.zeros((0, 3))) for element in root.iter(f"{{{CORE}}}vertices")}
+    assert flat(ET.fromstring(written(root, lists))) == flat(ET.fromstring(model([], [])))
+
+
+def test_lists_in_an_older_namespace_are_read():
+    content = model(POINTS, CORNERS).replace(CORE.encode(), b"http://schemas.microsoft.com/3dmanufacturing/2013/01/older")
+    _root, meshes = read_model(io.BytesIO(content))
+    assert [(len(mesh.vertices), len(mesh.triangles)) for mesh in meshes.values()] == [(4, 3)] * 2
+
+
+def test_an_outline_of_a_file_that_ends_early_is_refused():
+    content = model(POINTS, CORNERS)
+    for end in range(0, len(content), 13):
+        with pytest.raises(ET.ParseError):
+            read_outline(io.BytesIO(content[:end]), block=50)

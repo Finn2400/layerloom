@@ -6,9 +6,14 @@ import posixpath
 import zipfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
+
+try:
+    from layerloom.mesh_xml import Mesh, read_model, read_outline, write_model
+except Exception:
+    from mesh_xml import Mesh, read_model, read_outline, write_model
 
 
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
@@ -38,9 +43,17 @@ class TransformPlan:
 
 
 @dataclass
+class _ModelFile:
+    root: ET.Element
+    lists: Dict[ET.Element, object]
+    namespaces: Dict[str, str]
+
+
+@dataclass
 class _ObjectInfo:
     vertices: Optional[np.ndarray]
     components: List[Tuple[str, np.ndarray]]
+    triangles: Optional[np.ndarray] = None
 
 
 IDENTITY_12 = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
@@ -222,28 +235,7 @@ def _all_model_objects(root: ET.Element) -> List[ET.Element]:
     return out
 
 
-def _parse_mesh_vertices(obj_el: ET.Element) -> Optional[np.ndarray]:
-    mesh = obj_el.find("m:mesh", NS)
-    if mesh is None:
-        return None
-    vertices_el = mesh.find("m:vertices", NS)
-    if vertices_el is None:
-        return None
-    verts = []
-    for vertex in vertices_el.findall("m:vertex", NS):
-        verts.append(
-            (
-                float(vertex.get("x", 0.0)),
-                float(vertex.get("y", 0.0)),
-                float(vertex.get("z", 0.0)),
-            )
-        )
-    if not verts:
-        return None
-    return np.asarray(verts, dtype=np.float64)
-
-
-def _parse_object_infos(root: ET.Element) -> Dict[str, _ObjectInfo]:
+def _parse_object_infos(root: ET.Element, geometry: Dict[ET.Element, Mesh]) -> Dict[str, _ObjectInfo]:
     out: Dict[str, _ObjectInfo] = {}
     for obj in _all_model_objects(root):
         oid = obj.get("id")
@@ -256,7 +248,9 @@ def _parse_object_infos(root: ET.Element) -> Dict[str, _ObjectInfo]:
                 child = comp.get("objectid")
                 if child:
                     comps.append((child, _parse_tf_3mf(comp.get("transform"))))
-        out[oid] = _ObjectInfo(vertices=_parse_mesh_vertices(obj), components=comps)
+        mesh = geometry.get(obj.find("m:mesh", NS))
+        out[oid] = _ObjectInfo(vertices=None if mesh is None else mesh.vertices, components=comps,
+                               triangles=None if mesh is None else mesh.triangles)
     return out
 
 
@@ -272,11 +266,54 @@ def _parse_build_items(root: ET.Element) -> List[Tuple[str, np.ndarray]]:
     return out
 
 
+def _read_objects(path: str) -> Tuple[Dict[str, _ObjectInfo], List[Tuple[str, np.ndarray]]]:
+    with zipfile.ZipFile(path, "r") as zf:
+        model_name = _find_model_xml_name(zf)
+        if not model_name:
+            raise RuntimeError("No 3D/*.model found in 3MF.")
+        with zf.open(model_name) as stream:
+            root, geometry = read_model(stream)
+    return _parse_object_infos(root, geometry), _parse_build_items(root)
+
+
 def _transform_points(points: np.ndarray, matrix: np.ndarray) -> np.ndarray:
     ones = np.ones((points.shape[0], 1), dtype=np.float64)
     pts_h = np.hstack([points, ones])
     out = (matrix @ pts_h.T).T
     return out[:, :3]
+
+
+def _placed_objects(
+    object_infos: Dict[str, _ObjectInfo],
+    build_items: List[Tuple[str, np.ndarray]],
+    base: np.ndarray,
+) -> Iterator[Tuple[str, _ObjectInfo, np.ndarray]]:
+    """Every object that the build reaches, with the matrix that places it."""
+
+    def walk(oid: str, matrix: np.ndarray, stack: Tuple[str, ...]):
+        if oid in stack:
+            raise RuntimeError(f"Component cycle detected at object {oid}.")
+        info = object_infos.get(oid)
+        if info is None:
+            return
+        yield oid, info, matrix
+        for child_oid, child_tf in info.components:
+            yield from walk(child_oid, matrix @ child_tf, stack + (oid,))
+
+    for oid, build_tf in build_items:
+        yield from walk(oid, base @ build_tf, ())
+
+
+def placed_meshes(path: str) -> Iterator[Tuple[str, np.ndarray, np.ndarray]]:
+    """Object id, points and triangles of every mesh in a 3MF file, where the build places it."""
+    object_infos, build_items = _read_objects(path)
+    for oid, info, matrix in _placed_objects(object_infos, build_items, np.eye(4)):
+        if info.vertices is None or not len(info.vertices) or not len(info.triangles):
+            continue
+        faces = info.triangles
+        if faces.min() < 0 or faces.max() >= len(info.vertices):
+            raise RuntimeError(f"Object {oid} has a triangle without all of its corners.")
+        yield oid, _transform_points(info.vertices, matrix), faces[:, ::-1] if np.linalg.det(matrix) < 0 else faces
 
 
 def _compute_bounds_from_infos(
@@ -290,28 +327,13 @@ def _compute_bounds_from_infos(
     mins = np.array([np.inf, np.inf, np.inf], dtype=np.float64)
     maxs = np.array([-np.inf, -np.inf, -np.inf], dtype=np.float64)
     found = False
-
-    def walk(oid: str, matrix: np.ndarray, stack: Tuple[str, ...]) -> None:
-        nonlocal mins, maxs, found
-        if oid in stack:
-            raise RuntimeError(f"Component cycle detected at object {oid}.")
-
-        info = object_infos.get(oid)
-        if info is None:
-            return
-
+    base = np.eye(4, dtype=np.float64) if extra_matrix is None else np.asarray(extra_matrix, dtype=np.float64)
+    for _oid, info, matrix in _placed_objects(object_infos, build_items, base):
         if info.vertices is not None and info.vertices.size > 0:
             pts = _transform_points(info.vertices, matrix)
             mins = np.minimum(mins, pts.min(axis=0))
             maxs = np.maximum(maxs, pts.max(axis=0))
             found = True
-
-        for child_oid, child_tf in info.components:
-            walk(child_oid, matrix @ child_tf, stack + (oid,))
-
-    base = np.eye(4, dtype=np.float64) if extra_matrix is None else np.asarray(extra_matrix, dtype=np.float64)
-    for oid, build_tf in build_items:
-        walk(oid, base @ build_tf, tuple())
 
     if not found:
         raise RuntimeError("3MF has no build-reachable mesh geometry.")
@@ -333,15 +355,7 @@ def compute_transform_plan(
 ) -> TransformPlan:
     if scale <= 0:
         raise ValueError("Scale must be > 0.")
-
-    with zipfile.ZipFile(input_3mf, "r") as zf:
-        model_name = _find_model_xml_name(zf)
-        if not model_name:
-            raise RuntimeError("No 3D/*.model found in 3MF.")
-        root = ET.fromstring(zf.read(model_name))
-
-    object_infos = _parse_object_infos(root)
-    build_items = _parse_build_items(root)
+    object_infos, build_items = _read_objects(input_3mf)
     return _compute_transform_plan_from_infos(
         object_infos, build_items, rot_x_deg=rot_x_deg, rot_y_deg=rot_y_deg,
         rot_z_deg=rot_z_deg, scale=scale, orientation_matrix=orientation_matrix,
@@ -474,29 +488,31 @@ def _strip_surface_paint(root: ET.Element) -> set[str]:
     return texture_paths
 
 
-def _register_model_namespaces(content: bytes) -> Dict[str, str]:
+def _model_namespaces(stream) -> Dict[str, str]:
+    """The prefixes that a model file declares, by reading no further than its first element."""
     namespaces = {}
-    for event, value in ET.iterparse(io.BytesIO(content), events=("start-ns", "start")):
+    for event, value in ET.iterparse(stream, events=("start-ns", "start")):
         if event == "start":
             break
         prefix, uri = value
         namespaces[prefix] = uri
+    stream.seek(0)
+    return namespaces
+
+
+def _register_namespaces(namespaces: Dict[str, str]) -> None:
+    for prefix, uri in namespaces.items():
         try:
             ET.register_namespace(prefix, uri)
         except ValueError:
             pass  # ElementTree reserves generated ns0/ns1 prefixes.
-    return namespaces
 
 
-def _geometry_only_members(members: Dict[str, bytes]) -> Dict[str, bytes]:
+def _keep_geometry_only(models: Dict[str, _ModelFile], others: Dict[str, bytes]) -> None:
     """Scrub every model, including referenced child models, at export time."""
-    rewritten = dict(members)
     textures = set()
-    for name, content in members.items():
-        if not name.lower().endswith(".model"):
-            continue
-        namespaces = _register_model_namespaces(content)
-        root = ET.fromstring(content)
+    for name, model in models.items():
+        root, namespaces = model.root, model.namespaces
         for path in _strip_surface_paint(root):
             textures.add(posixpath.normpath(path.lstrip("/")) if path.startswith("/")
                          else posixpath.normpath(posixpath.join(posixpath.dirname(name), path)))
@@ -512,10 +528,9 @@ def _geometry_only_members(members: Dict[str, bytes]) -> Dict[str, bytes]:
             root.set("requiredextensions", " ".join(kept))
         else:
             root.attrib.pop("requiredextensions", None)
-        rewritten[name] = _xml_bytes(root)
     for name in textures:
-        rewritten.pop(name, None)
-    for name, content in list(rewritten.items()):
+        others.pop(name, None)
+    for name, content in list(others.items()):
         if not name.endswith(".rels") and name != "[Content_Types].xml":
             continue
         root = ET.fromstring(content)
@@ -530,8 +545,7 @@ def _geometry_only_members(members: Dict[str, bytes]) -> Dict[str, bytes]:
                 root.remove(node)
                 changed = True
         if changed:
-            rewritten[name] = _xml_bytes(root)
-    return rewritten
+            others[name] = _xml_bytes(root)
 
 
 def write_transformed_3mf(
@@ -549,17 +563,22 @@ def write_transformed_3mf(
     ``geometry_only=True``, face paint and texture resources are removed from
     every model member while part-level filament assignments remain.
     """
+    models: Dict[str, _ModelFile] = {}
+    others: Dict[str, bytes] = {}
     with zipfile.ZipFile(input_3mf, "r") as zin:
         model_name = _find_model_xml_name(zin)
         if not model_name:
             raise RuntimeError("No 3D/*.model found in 3MF.")
-        model_content = zin.read(model_name)
-        others = {name: zin.read(name) for name in zin.namelist() if name != model_name}
+        for name in zin.namelist():
+            if name != model_name and not (geometry_only and name.lower().endswith(".model")):
+                others[name] = zin.read(name)
+                continue
+            with zin.open(name) as stream:
+                namespaces = _model_namespaces(stream)
+                models[name] = _ModelFile(*read_outline(stream, colors=not geometry_only), namespaces)
     if geometry_only:
-        members = _geometry_only_members({model_name: model_content, **others})
-        model_content = members.pop(model_name)
-        others = members
-    root = ET.fromstring(model_content)
+        _keep_geometry_only(models, others)
+    root = models[model_name].root
 
     if name_updates or metadata_updates:
         for obj in _all_model_objects(root):
@@ -578,12 +597,13 @@ def write_transformed_3mf(
         item_tf = _parse_tf_3mf(item.get("transform"))
         item.set("transform", _format_tf_3mf(np.asarray(global_matrix, dtype=np.float64) @ item_tf))
 
-    if geometry_only:
-        # Child models may use a different prefix for the same namespace. ET's
-        # registry is global, so restore the root's bindings before serializing
-        # its unchanged requiredextensions list.
-        _register_model_namespaces(model_content)
-    members = {**others, model_name: _xml_bytes(root)}
-    with zipfile.ZipFile(output_3mf, "w", compression=zipfile.ZIP_DEFLATED) as zout:
-        for name, data in members.items():
+    # Previews and import steps are working copies: quick compression is worth more than a small file.
+    level = None if geometry_only else 1
+    with zipfile.ZipFile(output_3mf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=level) as zout:
+        for name, data in others.items():
             zout.writestr(name, data)
+        for name, model in models.items():
+            # Models may use different prefixes for the same namespace, and name them in
+            # requiredextensions. ET's registry is global, so set it for each file.
+            _register_namespaces(model.namespaces)
+            write_model(zout, name, model.root, model.lists)

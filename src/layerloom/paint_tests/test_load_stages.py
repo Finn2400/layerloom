@@ -61,7 +61,7 @@ def test_repeated_color_properties_are_decoded_once_without_changing_gradients(t
     colors = document.meshes[0].face_rgba
     np.testing.assert_array_equal(colors[:200], np.tile([255, 0, 0, 255], (200, 1)))
     np.testing.assert_array_equal(colors[200:], np.tile([85, 0, 170, 255], (200, 1)))
-    assert len(decoded) == 6
+    assert sorted(decoded) == ["#0000FFFF", "#FF0000FF"]
     assert len(document.metadata["warnings"]) == 1
 
 

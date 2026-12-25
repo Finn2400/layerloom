@@ -1,8 +1,12 @@
-"""Read 3MF model files with their points and triangles as arrays.
+"""Read and write 3MF model files without one object for every point and triangle.
 
 Nearly all of a model file is two long lists per mesh: points and triangles. In an ordinary XML tree
 every entry is an object of its own, which takes about twenty times the memory of its numbers. Here
-the lists become arrays and only the rest of the file becomes a tree.
+only the rest of the file becomes a tree, in which the lists are empty:
+
+- ``read_model`` gives the lists as arrays.
+- ``read_outline`` keeps their text, for code that needs only names, notes or placements.
+- ``write_model`` writes a tree together with its lists.
 
 A list normally repeats one element with other numbers, and such text is read in bulk. Everything
 else goes through the XML parser, so unusual files are read as well, only more slowly.
@@ -11,9 +15,12 @@ else goes through the XML parser, so unusual files are read as well, only more s
 from __future__ import annotations
 
 from array import array
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
+from functools import partial
 import re
 import xml.etree.ElementTree as ET
+import zipfile
 
 import numpy as np
 
@@ -22,13 +29,15 @@ ABSENT = np.iinfo(np.int64).min
 """Stands for a triangle property that the file does not give."""
 
 _BLOCK = 1 << 20
-_MESH = f"{{{CORE}}}mesh"
+_ROWS = 4096
 _LIST = re.compile(rb"<(([\w.-]+:)?(?:vertices|triangles))\b[^<>]*>")
 _SPACE = b" \t\r\n"
 _ENTRY = re.compile(rb'[ \t\r\n]*(<([\w.:-]+)(?: \w+="[^"\s]+")+ ?/>)([ \t\r\n]*)')
 _PROPERTIES = ("pid", "p1", "p2", "p3")
 _PAINT = ("paint_color", "mmu_segmentation")
 _NOTE = re.compile(rb' ((?:(\w+):)?(paint_\w+|mmu_segmentation|custom_\w+))="')
+_PLAIN = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_:.+-/<>=\"' \t\r\n"
+_MARKED = re.compile(rb"<([\w.-]+:)?(?:vertices|triangles)\b[^<>]*>(\0(\d+)\0)")
 
 
 @dataclass
@@ -97,8 +106,6 @@ def _take_out(text: bytes, attribute: bytes) -> tuple[bytes, list[bytes], np.nda
 
 
 class _Points:
-    tag = f"{{{CORE}}}vertex"
-
     def __init__(self):
         self.blocks = []
         self.loose = array("d")
@@ -140,8 +147,6 @@ class _Points:
 
 
 class _Triangles:
-    tag = f"{{{CORE}}}triangle"
-
     def __init__(self):
         self.count = 0
         self.blocks = []  # Corners and properties; the latter may be None.
@@ -221,14 +226,75 @@ class _Triangles:
         mesh.paint = {code: np.array(numbers) for code, numbers in self.paint.items()}
 
 
+@dataclass
+class Entries:
+    """The entries of one list as text."""
+
+    count: int = 0
+    text: Iterable[bytes] = field(default_factory=list)
+    prefix: bytes = b""
+    """What the element names begin with, such as ``b"m:"``."""
+
+
+class _Unusual(Exception):
+    """A list cannot be copied as it stands."""
+
+
+class _Text:
+    """Counts the entries of a list, and keeps them as they stand in the file."""
+
+    def __init__(self, entry: bytes, keep: bool):
+        self.entry = entry
+        self.keep = keep
+        self.entries = Entries()
+
+    def read(self, text: bytes, prefix: bytes, declared: list[str]) -> bool:
+        count = text.count(b"<" + prefix + self.entry + b" ")
+        if (not count == text.count(b"<") == text.count(b"/>") == text.count(b">") or text.translate(None, _PLAIN)
+                or text.count(b":") != (count if prefix else 0)):
+            raise _Unusual  # Comments, special characters or names from other namespaces.
+        self.entries.count += count
+        self.entries.prefix = prefix
+        if self.keep:
+            self.entries.text.append(text)
+        return True
+
+
+class _Rows:
+    """Text for the rows of an array."""
+
+    def __init__(self, rows: np.ndarray, entry: str):
+        self.rows = rows
+        self.entry = entry
+
+    def __iter__(self) -> Iterator[bytes]:
+        for at in range(0, len(self.rows), _ROWS):
+            block = self.rows[at:at + _ROWS]
+            # Three places are enough for many models. All others keep nine.
+            form = "%d" if block.dtype.kind in "iu" else "%.3f" if (np.round(block, 3) == block).all() else "%.9f"
+            yield (self.entry.replace("#", form) * len(block) % tuple(block.ravel().tolist())).encode()
+
+
+def point_entries(points: np.ndarray) -> Entries:
+    """Points as text, to a billionth of the file's unit."""
+    return Entries(len(points), _Rows(np.asarray(points, np.float64), '<vertex x="#" y="#" z="#"/>\n'))
+
+
+def triangle_entries(triangles: np.ndarray) -> Entries:
+    """Triangles as text."""
+    return Entries(len(triangles), _Rows(np.asarray(triangles), '<triangle v1="#" v2="#" v3="#"/>\n'))
+
+
 class _Model:
     """Parser target: builds a tree, except for the entries of the lists."""
 
-    def __init__(self):
+    def __init__(self, points, triangles):
+        self.kinds = {"vertices": (points, "vertex"), "triangles": (triangles, "triangle")}
         self.tree = ET.TreeBuilder()
         self.path = []  # Open elements.
-        self.meshes = {}
+        self.lists = {}  # What was read, by list element, with the mesh around it.
         self.list = None  # The list whose entries come next.
+        self.entry = ""  # The tag of its entries.
         self.inside = 0  # Open elements in that list.
         self.just_opened = False
         self.declared = []  # Namespace prefixes that may be used now.
@@ -243,15 +309,17 @@ class _Model:
         self.just_opened = False
         if self.list is not None:
             self.inside += 1
-            if self.inside == 1 and tag == self.list.tag:
+            if self.inside == 1 and tag == self.entry:
                 self.list.add(attributes)
             return
         parent = self.path[-1] if self.path else None
-        self.path.append(self.tree.start(tag, attributes))
-        kind = {f"{{{CORE}}}vertices": _Points, f"{{{CORE}}}triangles": _Triangles}.get(tag)
-        if kind is not None and parent is not None and parent.tag == _MESH and parent.find(tag) is self.path[-1]:
-            self.meshes.setdefault(parent, Mesh())
-            self.list, self.just_opened = kind(), True
+        element = self.tree.start(tag, attributes)
+        self.path.append(element)
+        space, name = tag[:tag.find("}") + 1], tag[tag.find("}") + 1:]
+        if name in self.kinds and parent is not None and parent.tag == space + "mesh" and parent.find(tag) is element:
+            kind, entry = self.kinds[name]
+            self.list, self.entry, self.just_opened = kind(), space + entry, True
+            self.lists[element] = parent, self.list
 
     def end(self, tag):
         self.just_opened = False
@@ -260,21 +328,85 @@ class _Model:
             return
         self.path.pop()
         self.tree.end(tag)
-        if self.list is not None:
-            self.list.store(self.meshes[self.path[-1]])
-            self.list = None
+        self.list = None
 
     def data(self, text):
         if self.list is None:
             self.tree.data(text)
 
     def close(self):
-        return self.tree.close(), self.meshes
+        return self.tree.close()
 
 
 def read_model(stream, *, block: int = _BLOCK) -> tuple[ET.Element, dict[ET.Element, Mesh]]:
     """Read a 3MF model file: its tree, with empty lists, and the ``Mesh`` of every mesh element."""
-    model = _Model()
+    model = _Model(_Points, _Triangles)
+    root = _read(stream, model, block)
+    meshes = {}
+    for parent, entries in model.lists.values():
+        entries.store(meshes.setdefault(parent, Mesh()))
+    return root, meshes
+
+
+def read_outline(stream, *, text: bool = True, colors: bool = True,
+                 block: int = _BLOCK) -> tuple[ET.Element, dict[ET.Element, Entries]]:
+    """Read a 3MF model file: its tree, with empty lists, and the entries of every list element.
+
+    Without ``text`` the entries are only counted. Without ``colors`` triangles keep nothing but
+    their corners. A file whose lists hold more than plain entries comes back as an ordinary tree
+    without any ``Entries``; ``write_model`` and ``count_entries`` take both.
+    """
+    model = _Model(partial(_Text, b"vertex", text), partial(_Text, b"triangle", text) if colors else _Triangles)
+    try:
+        root = _read(stream, model, block)
+    except _Unusual:
+        stream.seek(0)
+        return ET.parse(stream).getroot(), {}
+    lists = {}
+    for element, (_parent, found) in model.lists.items():
+        if isinstance(found, _Triangles):
+            mesh = Mesh()
+            found.store(mesh)
+            lists[element] = triangle_entries(mesh.triangles)
+        else:
+            lists[element] = found.entries
+    return root, lists
+
+
+def count_entries(element: ET.Element | None, lists: dict[ET.Element, Entries]) -> int:
+    """How many points or triangles a list element from ``read_outline`` has."""
+    if element is None:
+        return 0
+    return lists[element].count if element in lists else len(element)
+
+
+def write_model(package: zipfile.ZipFile, name: str, root: ET.Element, lists: dict[ET.Element, Entries]) -> None:
+    """Write a model file into a 3MF package, with the given entries at the start of their lists."""
+    # Slicers compare whole tag names, so the core ones must not get a prefix. ElementTree keeps
+    # its prefixes in a table for the whole program, which other files may have changed.
+    ET.register_namespace("", CORE)
+    texts = {element: element.text for element in lists}
+    try:
+        for number, element in enumerate(lists):
+            element.text = f"\0{number}\0"  # XML cannot have this character, so nothing else looks like it.
+        outline = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    finally:
+        for element, text in texts.items():
+            element.text = text
+    entries = list(lists.values())
+    size = len(outline) + sum(sum(map(len, one.text)) if isinstance(one.text, list) else 128 * one.count for one in entries)
+    with package.open(name, "w", force_zip64=size * 1.05 > zipfile.ZIP64_LIMIT) as stream:
+        at = 0
+        for mark in _MARKED.finditer(outline):
+            stream.write(outline[at:mark.start(2)])
+            at = mark.end(2)
+            one, prefix = entries[int(mark[3])], mark[1] or b""
+            for text in one.text:
+                stream.write(text if one.prefix == prefix else text.replace(b"<" + one.prefix, b"<" + prefix))
+        stream.write(outline[at:])
+
+
+def _read(stream, model: _Model, block: int) -> ET.Element:
     parser = ET.XMLParser(target=model)
     text, end_tag, prefix = b"", None, b""
     while True:
