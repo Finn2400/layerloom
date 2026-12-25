@@ -22,7 +22,7 @@ from .glb_import import (_add_layerloom_metadata, add_mesh_object, linear_rgb_to
 from .paint_io import gltf_up_to_z
 from .unique_rows import unique_rows
 
-_BYTES_PER_TRIANGLE = 1300  # Highest use while importing, measured on 1.3 million triangles.
+_BYTES_PER_TRIANGLE = 1300  # Highest use while importing: 1,100 at 1.3 million triangles, and a margin.
 
 
 @dataclass(frozen=True)
@@ -178,7 +178,8 @@ def _check_size(triangles):
                          f"{needed / 2**30:.0f} GB of memory{has}. Reduce its triangle count in the program that made it.")
 
 
-def import_model(source, output, manifest_path, settings=ImportSettings()):
+def _write_regions(source, output, settings):
+    """Divide the model into one part per source color, save them and return the manifest."""
     settings.validate()
     _check_supported(source)
     scene = trimesh.load(str(source), force='scene', process=False)
@@ -240,7 +241,11 @@ def import_model(source, output, manifest_path, settings=ImportSettings()):
                                     'triangle_count': len(faces), 'closed_volume': bool(mesh.is_volume)})
     Path(output).parent.mkdir(parents=True, exist_ok=True)
     model.QueryWriter('3mf').WriteToFile(str(output))
-    # Validate the stored coordinates too: lib3mf encodes positions as float32.
+    return manifest
+
+
+def _check_stored_model(output, manifest):
+    """Validate the stored coordinates too: lib3mf encodes positions as float32."""
     from .paint_io import load_paint_document
     stored = load_paint_document(Path(output))
     for part in stored.meshes:
@@ -252,6 +257,13 @@ def import_model(source, output, manifest_path, settings=ImportSettings()):
         if collapsed or duplicate or not trimesh.Trimesh(v, f, process=False).is_volume:
             if part.name not in manifest['geometry_issues']:
                 manifest['geometry_issues'].append(part.name)
+
+
+def import_model(source, output, manifest_path, settings=ImportSettings()):
+    """Write the model's color regions to a 3MF, and what was found out about them to a manifest."""
+    # Each stage lets go of its arrays before the next one starts.
+    manifest = _write_regions(source, output, settings)
+    _check_stored_model(output, manifest)
     from .region_weave import source_status
     supported, reason = source_status(output) if manifest['geometry_issues'] else (False, None)
     manifest['surface_partition_supported'] = supported

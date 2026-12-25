@@ -20,6 +20,8 @@ import zipfile
 
 import manifold3d as mf
 import numpy as np
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
 import shapely
 import trimesh
 
@@ -210,6 +212,31 @@ def _face_recipes(rgba: np.ndarray, assignments: Mapping[str, Mapping[str, Any]]
     return np.array([str(assignments[_hex(rgb)]["token"]) for rgb in colors], dtype=object)[index]
 
 
+def _shells(vertices: np.ndarray, faces: np.ndarray) -> list[np.ndarray]:
+    """The triangles of every connected piece of a closed mesh, where each edge belongs to two.
+
+    ``Trimesh.face_adjacency`` tells the same, but needs several times the memory.
+    """
+    following = np.roll(faces, -1, axis=1)
+    edges = np.minimum(faces, following) * len(vertices) + np.maximum(faces, following)
+    first, second = (np.argsort(edges, axis=None, kind="stable") // 3).reshape(-1, 2).T
+    links = coo_matrix((np.ones(len(first), dtype=bool), (first, second)), shape=(len(faces),) * 2)
+    piece = connected_components(links, directed=False)[1]
+    return np.split(np.argsort(piece, kind="stable"), np.cumsum(np.bincount(piece))[:-1])
+
+
+def _bounds_and_volume(vertices: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, float]:
+    """Bounds and signed volume of one connected piece, a block at a time to save memory."""
+    blocks = [faces[start:start + 65536] for start in range(0, len(faces), 65536)]
+    low = np.min([vertices[block].min(axis=(0, 1)) for block in blocks], axis=0)
+    high = np.max([vertices[block].max(axis=(0, 1)) for block in blocks], axis=0)
+    volume = 0.0
+    for block in blocks:
+        a, b, c = np.moveaxis(vertices[block] - (low + high) / 2, 1, 0)
+        volume += float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6)
+    return np.array([low, high]), volume
+
+
 def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]], *,
                      component_details: list | None = None, part_solids: list | None = None,
                      control: ExportControl | None = None):
@@ -255,6 +282,8 @@ def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]]
             mesh.invert()
         if not mesh.is_volume:
             raise ValueError(f"{label}: mesh has no positive solid volume")
+        volume = float(mesh.volume)
+        mesh._cache.clear()  # These checks leave arrays several times the size of the mesh.
         if control is not None:
             control.checkpoint()
         defects = mesh_defects(mesh)
@@ -276,22 +305,20 @@ def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]]
         # Surface-connected shells include negative cavity walls. They are
         # retained in the source solid, but are not disconnected positive
         # objects that a layer-midpoint preservation check should reject.
-        groups = trimesh.graph.connected_components(mesh.face_adjacency,
-                    nodes=np.arange(len(mesh.faces)), min_len=1)
+        vertices, faces = np.asarray(mesh.vertices), np.asarray(mesh.faces)
+        groups = _shells(vertices, faces)
         shell_rows = []
         for component_index, face_ids in enumerate(groups):
             if control is not None:
                 control.checkpoint()
-            part = mesh.submesh([face_ids], append=True, repair=False)
-            local = np.asarray(part.triangles) - np.asarray(part.bounds).mean(axis=0)
-            signed_volume = float(np.einsum("ij,ij->i", local[:, 0],
-                                  np.cross(local[:, 1], local[:, 2])).sum() / 6)
+            shell_bounds, signed_volume = _bounds_and_volume(vertices, faces[face_ids])
             shell_rows.append({"component": component_index,
                                "signed_volume_mm3": signed_volume,
-                               "bounds_mm": part.bounds.tolist()})
+                               "bounds_mm": shell_bounds.tolist()})
             if component_details is not None and signed_volume > 0:
                 component_details.append({"key": str(item.key), "name": label,
-                    "part": part_index, "component": component_index, "mesh": part,
+                    "part": part_index, "component": component_index,
+                    "mesh": mesh.submesh([face_ids], append=True, repair=False),
                     "signed_volume_mm3": signed_volume,
                     "recipes": sorted(set(recipes[-1][face_ids]))})
         source_rows.append({**conversion, "key": str(item.key), "name": label,
@@ -304,7 +331,7 @@ def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]]
                                                       for row in shell_rows if row["signed_volume_mm3"] > 0],
                             "surface_shells": shell_rows,
                             "welded_vertices": int(vertex_count - len(mesh.vertices)),
-                            "volume_mm3": float(mesh.volume)})
+                            "volume_mm3": volume})
     if not surfaces:
         raise ValueError("The paint document contains no solid meshes")
     surface = trimesh.util.concatenate(surfaces)

@@ -126,3 +126,26 @@ def test_stanford_bunny_plate_centered_030():
     assert rows[0]["positive_components"] == 1
     assert rows[0]["local_float32_origin_mm"] == pytest.approx(origin)
     assert rows[0]["world_float32_defects"] == mesh_defects(world)
+
+
+def test_pieces_are_the_same_as_trimesh_finds():
+    from layerloom.paint_export import _bounds_and_volume, _shells
+
+    cavity = trimesh.creation.icosphere(subdivisions=2, radius=2)
+    cavity.invert()
+    far = trimesh.creation.box(extents=[1, 2, 3])
+    far.apply_translation([50, 0, 0])
+    touching = trimesh.creation.box(extents=[2, 2, 2])  # Shares one corner with ``far``, but no edge.
+    touching.apply_translation([51.5, 2, 2.5])
+    mesh = trimesh.util.concatenate([trimesh.creation.icosphere(subdivisions=3, radius=3), cavity, far, touching])
+    mesh.merge_vertices()
+    shuffled = np.random.default_rng(1).permutation(len(mesh.faces))
+    mesh = trimesh.Trimesh(mesh.vertices, mesh.faces[shuffled], process=False)
+    pieces = _shells(mesh.vertices, mesh.faces)
+    expected = trimesh.graph.connected_components(mesh.face_adjacency, nodes=np.arange(len(mesh.faces)), min_len=1)
+    assert len(pieces) == 4 and [ids.tolist() for ids in pieces] == [sorted(ids) for ids in expected]
+    for ids in pieces:
+        part = mesh.submesh([ids], append=True, repair=False)
+        bounds, volume = _bounds_and_volume(mesh.vertices, mesh.faces[ids])
+        np.testing.assert_array_equal(bounds, part.bounds)
+        assert volume == pytest.approx(part.volume, rel=1e-12)
