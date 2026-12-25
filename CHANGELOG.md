@@ -10,6 +10,10 @@ Fixed:
 - Stands GLB models upright in Paint, as in Arrange.
 - Picks only the part under the pointer. Escape and right-click undo a rotation in progress.
 - Shows parts in the 3D preview whatever characters their names contain.
+- Follows the display scale of Windows and Linux. At 150%, everything used to be a third too small, and the separate Paint window cut off its buttons.
+- Fits small screens: the main window can be 600 instead of 720 pixels high, its right column scrolls instead of being squeezed, and the camera buttons move down before they cover the tools.
+- Keeps clicks on the model after the window moves to a screen with another display scale.
+- Removes the temporary files of an experimental layer-contour weave that had to be stopped by force, as always on Windows.
 - Reads plain material colors of GLB files in `layerloom-headless`, and leaves out GLB triangles without an area instead of refusing the file.
 - Limits manifold3d to versions below 4, which lack a function that every painted export needs.
 - Writes woven files with exact points; layer heights are no longer rounded to 32 bits.
@@ -25,6 +29,7 @@ Faster, with less memory:
 For developers:
 
 - `pytest` runs all test folders, and the CI looks for mistakes with Ruff.
+- Older versions of the main window (`3mf_gui_v58.py` to `3mf_gui_v62.py`) can no longer be started on their own; the current one still builds on them.
 - Removes the old Tk window and other code that nothing used; `legacy/` keeps the first command-line programs and two older windows.
 
 ## 0.6.4a4 - unreleased

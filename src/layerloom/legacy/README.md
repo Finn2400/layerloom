@@ -7,7 +7,8 @@ Current GUI/runtime entrypoints remain in the package root:
 
 - `gui_app.py`
 - `3mf_gui_v65.py` (the window that `gui_app.py` opens)
-- `3mf_gui_v62.py`, `3mf_gui_v61.py`, `3mf_gui_v60.py` and `3mf_gui_v58.py` (each version builds on the next one)
+- `3mf_gui_v62.py`, `3mf_gui_v61.py`, `3mf_gui_v60.py` and `3mf_gui_v58.py` (each version builds on the next
+  one; only v65 can be started)
 
 Archived areas:
 
