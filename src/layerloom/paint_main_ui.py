@@ -377,9 +377,15 @@ class PaintWorkspaceHostMixin:
                                                 first_layer_color=first_layer_color)
         from .runtime import worker_command
         try:
-            self._run_external_tool("region-weave", worker_command("region-weave", [
+            proc = self._run_external_tool("region-weave", worker_command("region-weave", [
                 str(input_3mf), "--out", str(output_path), "--layer-height", str(step),
                 "--palette", self.current_palette_name, "--first-layer-color", first_layer_color]))
+            # The worker names the file it really wrote. An older file that was
+            # locked by a slicer still exists under the requested name.
+            try:
+                output_path = json.loads(proc.stdout.strip().splitlines()[-1])["output"]
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+                raise RuntimeError("The weaving worker did not report its output file.") from exc
             if not Path(output_path).is_file():
                 raise RuntimeError("No validated output was produced.")
             self._region_woven_preview_pending = True

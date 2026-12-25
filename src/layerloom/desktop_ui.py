@@ -231,12 +231,12 @@ class DesktopController(QtCore.QObject):
         self.output_path = Path(report.get("output_3mf") or report["output_path"]).absolute()
         self.result_dock.show_result(self.output_path, slicer_instruction(report), report.get("warnings", []))
 
-    def weave_complete(self, path):
+    def weave_complete(self, path, warnings=()):
         self.output_path = Path(path).resolve()
         step = self.window.layer_height_spin.value()
         self.result_dock.show_result(self.output_path,
             f"Open this 3MF in your slicer. Match the all_… objects to your loaded filaments. "
-            f"Use {step:g} mm layers; the first layer must be an integer multiple of this height.")
+            f"Use {step:g} mm layers; the first layer must be an integer multiple of this height.", warnings)
 
     def reveal_output(self):
         self.result_dock.reveal()

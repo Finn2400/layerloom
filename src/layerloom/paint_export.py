@@ -11,7 +11,6 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 import json
 import math
-import os
 from pathlib import Path
 import tempfile
 from typing import Any, Callable, Mapping
@@ -29,6 +28,7 @@ from layerloom.paint_export_control import (
     DEFAULT_MEMORY_BUDGET_BYTES, ExportCancelled, ExportControl,
     ExportMemoryBudgetExceeded, estimate_export_resources,
 )
+from layerloom.publish import new_name_note, publish_file
 from layerloom.surface_field_weave import mesh_defects, planar_region, polygons
 from layerloom.tokens import ALL_TOKENS, COLOR_OBJECT_LABELS, TOKEN_HEX, token_is_valid
 
@@ -90,7 +90,8 @@ def _brand_geometry_archive(path: Path, tokens: list[str], *, control: ExportCon
             "filament_colour": [_material_hex(token) for token in tokens],
             "filament_settings_id": [f"LayerLoom {_material_label(token)}" for token in tokens],
         }, indent=2))
-    os.replace(rewritten, path)
+    # A virus scanner may still be reading the file that was just written.
+    publish_file(rewritten, path)
 
 
 def assign_palette(document: Any, palette_name: str = "Normal", *,
@@ -677,6 +678,8 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
     Parts share one centering/grounding translation. No source mesh is mutated.
     ``progress`` receives completed and total layer counts. A JSON audit is
     written alongside the 3MF. This function does not slice or physically print.
+    If another program has the old 3MF locked, the finished export is saved
+    beside it; ``report["output_3mf"]`` always names the real file.
     Cancellation is cooperative between native geometry calls and raises
     ``ExportCancelled`` before atomic output publication. The memory budget
     limits estimated additional export working memory, not process RSS.
@@ -920,7 +923,8 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
     control.check_memory(8 * 1024**2,
                          stage="3MF geometry serialization")
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="layerloom_paint_", dir=output.parent) as temporary:
+    with tempfile.TemporaryDirectory(prefix="layerloom_paint_", dir=output.parent,
+                                     ignore_cleanup_errors=True) as temporary:
         staged = Path(temporary) / output.name
         staged_report = Path(temporary) / report_path.name
         write_orca_multipart_3mf(items, str(staged), title=output.stem,
@@ -936,11 +940,20 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
         # Publication is the commit point. A cancellation delivered during or
         # after this atomic replacement is a completed export, not a failure.
         control.checkpoint()
-        os.replace(staged, output)
+        published = publish_file(staged, output, allow_new_name=True)
+        note = new_name_note(output, published)
+        warnings = [note] if note else []
         try:
-            os.replace(staged_report, report_path)
+            if note:
+                report_path = published.with_suffix(".paint-report.json")
+                report.update(output_3mf=str(published), report_path=str(report_path),
+                              requested_output_3mf=str(output), warnings=warnings)
+                staged_report.write_text(json.dumps(report, indent=2, allow_nan=False), encoding="utf-8")
+            publish_file(staged_report, report_path)
         except OSError as exc:
             report["report_written"] = False
-            report["warnings"] = [f"The 3MF was exported, but its audit report could not be saved: {exc}. "
-                                  "Any existing report is unchanged."]
+            warnings.append(f"The 3MF was exported, but its audit report could not be saved: {exc}. "
+                            "Any existing report is unchanged.")
+        if warnings:
+            report["warnings"] = warnings
     return report

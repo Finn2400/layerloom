@@ -1,4 +1,5 @@
 """Cancellation and resource bounds protect previous printable exports."""
+import os
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -146,13 +147,13 @@ def test_cancellation_during_staging_cleans_temporary_files(tmp_path, monkeypatc
 def test_cancellation_after_geometry_publication_is_success(tmp_path, monkeypatch):
     output, report_path = existing_output(tmp_path)
     stop = Event()
-    atomic_replace = paint_export.os.replace
+    atomic_replace = os.replace
     def publish_then_cancel(source, destination):
         result = atomic_replace(source, destination)
         if Path(destination) == output:
             stop.set()
         return result
-    monkeypatch.setattr(paint_export.os, "replace", publish_then_cancel)
+    monkeypatch.setattr(os, "replace", publish_then_cancel)
     result = export(document(), output, cancel_requested=stop.is_set)
     assert stop.is_set() and zipfile.is_zipfile(output)
     assert result["report_written"] is True

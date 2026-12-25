@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections import defaultdict
 from contextlib import contextmanager
 from pathlib import Path
-import hashlib, io, json, math, os, shutil, signal, sys, tempfile, time, zipfile
+import hashlib, io, json, math, shutil, signal, sys, tempfile, time, zipfile
 try:
     import resource
 except ImportError:
@@ -20,6 +20,7 @@ from shapely.geometry import LineString, Polygon, GeometryCollection
 from shapely.ops import polygonize, unary_union, linemerge
 from .contour_options import ContourOptions
 from .contour_store import TriangleStore
+from .publish import publish_file, staging_path
 from .tokens import ALL_TOKENS, TOKEN_HEX, COLOR_OBJECT_LABELS
 
 GRID = 1e-7
@@ -559,7 +560,7 @@ def weave_contours(input_path,output_path,*,step=.08,first_layer_color='auto',op
                                   'NOWEAVE display colors are preserved when uniform and known; source extruder numbers are provenance only and require printer mapping.',
                                   'Copied source meshes are not repaired or independently certified as float32-safe closed solids.',
                                   'Single-layer complexity is budget-limited; oversized sections fail instead of using legacy memory-heavy fallback.'])
-                fd,temp=tempfile.mkstemp(prefix='.'+dest.stem+'_',suffix='.3mf',dir=dest.parent);os.close(fd);candidate=Path(temp)
+                candidate=staging_path(dest)
                 export_started=time.monotonic()
                 _export(spools,candidate,report)
                 report["stage_seconds"]["export_and_zip_validation"]=time.monotonic()-export_started
@@ -573,14 +574,13 @@ def weave_contours(input_path,output_path,*,step=.08,first_layer_color='auto',op
                 report_path=dest.with_suffix('.report.json');layer_path=dest.with_suffix('.layers.jsonl')
                 staged=[]
                 for target in [report_path,layer_path]:
-                    fd,name=tempfile.mkstemp(prefix='.'+target.name+'_',dir=dest.parent);os.close(fd)
-                    path=Path(name);sidecars.append(path);staged.append(path)
+                    path=staging_path(target);sidecars.append(path);staged.append(path)
                 staged[0].write_text(json.dumps(report,indent=2)+'\n')
                 shutil.copyfile(audit_tmp,staged[1])
                 # The 3MF is the commit marker; no failure while staging reports
                 # may replace an existing final. Sidecars carry the model hash.
-                os.replace(staged[0],report_path);os.replace(staged[1],layer_path)
-                os.replace(candidate,dest);candidate=None
+                publish_file(staged[0],report_path);publish_file(staged[1],layer_path)
+                publish_file(candidate,dest);candidate=None
                 if verbose:print(f'[contour] complete: {dest} ({report["output_triangles"]} triangles)',flush=True)
                 return report
     finally:

@@ -12,6 +12,7 @@ import trimesh
 
 from layerloom import contour_repair as cli
 from layerloom import export
+from layerloom import publish
 
 
 def _source(tmp_path):
@@ -24,11 +25,11 @@ def test_json_serialization_failure_closes_before_cleanup(tmp_path, monkeypatch)
     destination = tmp_path / "report.json"
     destination.write_text("previous report", encoding="utf-8")
     opened = []
-    real_temporary = cli.tempfile.NamedTemporaryFile
+    real_open = Path.open
     real_unlink = Path.unlink
 
-    def capture_stream(*args, **kwargs):
-        stream = real_temporary(*args, **kwargs)
+    def capture_stream(path, *args, **kwargs):
+        stream = real_open(path, *args, **kwargs)
         opened.append(stream)
         return stream
 
@@ -37,10 +38,11 @@ def test_json_serialization_failure_closes_before_cleanup(tmp_path, monkeypatch)
         assert all(stream.closed for stream in opened if Path(stream.name) == path)
         return real_unlink(path, *args, **kwargs)
 
-    monkeypatch.setattr(cli.tempfile, "NamedTemporaryFile", capture_stream)
+    monkeypatch.setattr(Path, "open", capture_stream)
     monkeypatch.setattr(Path, "unlink", windows_unlink)
     with pytest.raises(ValueError, match="Out of range float"):
         cli._atomic_json(destination, {"invalid": float("nan")})
+    assert opened
     assert destination.read_text(encoding="utf-8") == "previous report"
     assert set(tmp_path.iterdir()) == {destination}
 
@@ -52,7 +54,8 @@ def test_json_replace_failure_preserves_previous_report_and_cleans_temp(tmp_path
     def fail_replace(*args):
         raise PermissionError("destination is open")
 
-    monkeypatch.setattr(cli.os, "replace", fail_replace)
+    monkeypatch.setattr(publish, "RETRY_DELAYS", ())
+    monkeypatch.setattr(os, "replace", fail_replace)
     with pytest.raises(PermissionError, match="destination is open"):
         cli._atomic_json(destination, {"status": "ok"})
     assert destination.read_bytes() == b"previous report"
@@ -98,14 +101,14 @@ def test_export_failure_preserves_previous_output_and_cleans_temp(tmp_path, monk
     elif failure_stage == "hash":
         monkeypatch.setattr(cli, "hashlib", SimpleNamespace(sha256=fail))
     else:
-        real_replace = cli.os.replace
+        real_replace = os.replace
 
         def fail_output_replace(source, destination):
             if Path(destination) == output:
                 fail()
             return real_replace(source, destination)
 
-        monkeypatch.setattr(cli.os, "replace", fail_output_replace)
+        monkeypatch.setattr(os, "replace", fail_output_replace)
     report = cli.reconstruct_file(source, output, layer_height=1)
     assert report["status"] == "failed"
     assert any(f"injected {failure_stage} failure" in error for error in report["errors"])

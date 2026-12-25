@@ -11,13 +11,13 @@ import json
 from pathlib import Path
 import re
 import tempfile
-import os
 
 import numpy as np
 import trimesh
 
 from .paint_io import load_paint_document
 from .paint_model import PaintDocument, PaintMesh
+from .publish import new_name_note, publish_file
 
 
 def prepare_document(path, *, require_assignments=True):
@@ -131,7 +131,8 @@ def weave_regions(source, output, *, layer_height=.16, pitch=.5, palette_name='N
     output = Path(output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     # Export and validation both finish before replacing an existing user file.
-    with tempfile.TemporaryDirectory(prefix='layerloom_regions_', dir=output.parent) as folder:
+    with tempfile.TemporaryDirectory(prefix='layerloom_regions_', dir=output.parent,
+                                     ignore_cleanup_errors=True) as folder:
         staged = Path(folder)/output.name
         report = export_painted_3mf(document, staged, layer_height=layer_height, pitch=pitch,
                     palette_name=palette_name, recipe_overrides=overrides, precision=precision,
@@ -147,9 +148,15 @@ def weave_regions(source, output, *, layer_height=.16, pitch=.5, palette_name='N
         report['report_path'] = str(destination_report)
         staged_report = Path(folder)/destination_report.name
         staged_report.write_text(json.dumps(report, indent=2, allow_nan=False), encoding='utf-8')
-        os.replace(staged, output)
+        published = publish_file(staged, output, allow_new_name=True)
+        note = new_name_note(output, published)
         try:
-            os.replace(staged_report, destination_report)
+            if note:
+                destination_report = published.with_suffix('.region-report.json')
+                report.update(output_3mf=str(published), report_path=str(destination_report),
+                              requested_output_3mf=str(output), warnings=[note])
+                staged_report.write_text(json.dumps(report, indent=2, allow_nan=False), encoding='utf-8')
+            publish_file(staged_report, destination_report)
         except OSError as exc:
             report['report_written'] = False
             report['report_warning'] = str(exc)
@@ -167,5 +174,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     report = weave_regions(args.input, args.out, layer_height=args.layer_height, pitch=args.pitch,
                           precision=args.precision, palette_name=args.palette, first_layer_color=args.first_layer_color)
-    print(json.dumps({'output': report['output_3mf'], 'validation': report['validation']}))
+    # The window reads this line: a locked destination changes the output name.
+    print(json.dumps({'output': report['output_3mf'], 'validation': report['validation'],
+                      'warnings': report.get('warnings', [])}))
     return 0

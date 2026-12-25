@@ -1500,7 +1500,9 @@ class PaintWindow(QtWidgets.QMainWindow):
         self.last_export_report = report
         path = report.get("output_path", report.get("output_3mf", ""))
         warnings = report.get("warnings", [])
-        self.statusBar().showMessage(f"Geometry export complete. {path}" + (" — audit report warning" if warnings else ""))
+        note = (" — saved under a new name" if "requested_output_3mf" in report
+                else " — audit report warning" if warnings else "")
+        self.statusBar().showMessage(f"Geometry export complete. {path}{note}")
         self.exportCompleted.emit(report)
         if not getattr(self, "external_export_feedback", False):
             if not hasattr(self, "export_result_dock"):

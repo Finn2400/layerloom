@@ -11,10 +11,8 @@ from collections import defaultdict
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import re
-import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -26,6 +24,7 @@ from layerloom.export import write_basic_3mf
 from layerloom.ingest import read_parts
 from layerloom.planar_bands import RepairConfig, extrude_profile, reconstruct_layer_profiles
 from layerloom.planar_materials import partition_materials
+from layerloom.publish import atomic_output, publish_file, staging_path
 from layerloom.tokens import TOKEN_ALPHABET, COLOR_OBJECT_LABELS
 
 
@@ -92,18 +91,12 @@ def _read_native_bands(path: Path):
 
 def _atomic_json(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                         suffix=".json", delete=False) as stream:
-            temporary = Path(stream.name)
+    with atomic_output(path) as temporary:
+        # Closed before publishing and before cleanup: Windows cannot rename or
+        # unlink an open file, including on errors.
+        with temporary.open("w", encoding="utf-8") as stream:
             json.dump(value, stream, indent=2, allow_nan=False)
             stream.write("\n")
-        os.replace(temporary, path)
-    finally:
-        # Windows cannot unlink an open NamedTemporaryFile, including on errors.
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
 
 
 def _same_file(left: Path, right: Path) -> bool:
@@ -293,8 +286,7 @@ def reconstruct_file(input_path: Path, output_path: Path, *, layer_height: float
             report["errors"].append("No printable layer regions were reconstructed")
         if not report["errors"]:
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=output_path.parent, suffix=".3mf", delete=False) as stream:
-                temporary = Path(stream.name)
+            temporary = staging_path(output_path)
             try:
                 write_basic_3mf(export_parts, str(temporary), title="LayerLoom experimental contour reconstruction")
                 _package_native_volumes(temporary)
@@ -339,7 +331,7 @@ def reconstruct_file(input_path: Path, output_path: Path, *, layer_height: float
                 if residual_overlaps:
                     report["warnings"].append("Float32 export leaves bounded residual material overlaps; see roundtrip_residual_material_overlaps")
                 output_sha256 = hashlib.sha256(temporary.read_bytes()).hexdigest()
-                os.replace(temporary, output_path)
+                publish_file(temporary, output_path)
                 report["output_sha256"] = output_sha256
             finally:
                 temporary.unlink(missing_ok=True)

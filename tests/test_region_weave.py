@@ -1,3 +1,5 @@
+import json
+import os
 from pathlib import Path
 import numpy as np
 import pytest
@@ -49,6 +51,26 @@ def test_open_source_is_rejected_and_existing_output_untouched(tmp_path):
     with pytest.raises(ValueError,match='intact source is open'):
         weave_regions(src,out)
     assert out.read_bytes()==b'keep me'
+
+
+def test_locked_output_is_saved_under_a_new_name_and_reported(tmp_path,monkeypatch,capsys):
+    from layerloom import publish, region_weave
+    src=tmp_path/'cube.3mf';colored_cube(src)
+    out=tmp_path/'model_woven.3mf';out.write_bytes(b'open in the slicer')
+    replace=os.replace
+    def locked(source,destination):
+        if Path(destination)==out.resolve():raise PermissionError('used by another process')
+        return replace(source,destination)
+    monkeypatch.setattr(publish,'RETRY_DELAYS',())
+    monkeypatch.setattr(os,'replace',locked)
+    assert region_weave.main([str(src),'--out',str(out),'--layer-height','.5'])==0
+    result=json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    saved=Path(result['output'])
+    assert saved.name=='model_woven (2).3mf' and saved.name in result['warnings'][0]
+    assert out.read_bytes()==b'open in the slicer'
+    assert len(load_paint_document(saved).meshes)==2
+    report=json.loads(saved.with_suffix('.region-report.json').read_text(encoding='utf-8'))
+    assert report['output_3mf']==str(saved)
 
 
 def test_first_layer_override_preserves_volume(tmp_path):

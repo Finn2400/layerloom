@@ -1,4 +1,5 @@
 """Behavioral checks for color retention, slicer split geometry and projects."""
+import os
 from pathlib import Path
 import json
 import zipfile
@@ -8,6 +9,7 @@ import numpy as np
 import pytest
 import trimesh
 
+from layerloom import publish
 from layerloom.paint_model import PaintDocument, PaintMesh
 from layerloom.paint_examples import _write_source_color_fixture_3mf
 from layerloom.paint_io import (CORE, MAT, decode_paint_annotation,
@@ -232,6 +234,15 @@ def test_finite_nested_project_metadata_remains_saveable(tmp_path):
         np.testing.assert_array_equal(getattr(reopened.meshes[0], key), getattr(doc.meshes[0], key))
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_saved_project_has_ordinary_file_permissions(tmp_path):
+    """People sharing a folder must be able to open each other's projects."""
+    ordinary, project = tmp_path / "ordinary", tmp_path / "shared.llpaint"
+    ordinary.write_bytes(b"")
+    save_paint_document(_doc(trimesh.creation.box()), project)
+    assert project.stat().st_mode == ordinary.stat().st_mode
+
+
 @pytest.mark.parametrize("failure", ["write", "replace"])
 def test_failed_project_save_preserves_existing_file_and_cleans_temp(tmp_path, monkeypatch, failure):
     from layerloom import paint_io
@@ -244,7 +255,8 @@ def test_failed_project_save_preserves_existing_file_and_cleans_temp(tmp_path, m
     def fail(*args, **kwargs):
         raise PermissionError("simulated unavailable destination")
 
-    monkeypatch.setattr(paint_io.np if failure == "write" else paint_io.os,
+    monkeypatch.setattr(publish, "RETRY_DELAYS", ())
+    monkeypatch.setattr(paint_io.np if failure == "write" else os,
                         "savez" if failure == "write" else "replace", fail)
     with pytest.raises(PermissionError, match="unavailable destination"):
         save_paint_document(doc, path)

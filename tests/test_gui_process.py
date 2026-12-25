@@ -261,7 +261,7 @@ assert not Path(sys.argv[1]).exists()
     assert "Destroyed while process" not in result.stderr
 
 
-@pytest.mark.parametrize("outcome", ["success", "cancel", "failure", "missing"])
+@pytest.mark.parametrize("outcome", ["success", "locked", "cancel", "failure", "missing"])
 def test_weave_publishes_only_completed_output(tmp_path, monkeypatch, outcome):
     """Exercise the actual GUI export method without importing a VTK window."""
     import ast
@@ -304,11 +304,30 @@ def test_weave_publishes_only_completed_output(tmp_path, monkeypatch, outcome):
         return subprocess.CompletedProcess(command, 7 if outcome == "failure" else 0, "", "failed" if outcome == "failure" else "")
 
     monkeypatch.setattr(gui_process, "run_gui_process", exporter)
+    if outcome == "locked":
+        from layerloom import publish
+        replace = os.replace
+
+        def locked(source, target):
+            if Path(target) == destination:
+                raise PermissionError("open in the slicer")
+            return replace(source, target)
+
+        monkeypatch.setattr(publish, "RETRY_DELAYS", ())
+        monkeypatch.setattr(os, "replace", locked)
     result = namespace["_run_weave_subprocess"](window, "input.3mf", step=.2, output_path=str(destination))
     if outcome == "success":
         assert result == str(destination)
         assert destination.read_bytes() == b"new woven output"
         assert not errors
+    elif outcome == "locked":
+        # The finished weave survives and the window is told where it really is.
+        saved = tmp_path / "existing (2).3mf"
+        assert result == str(saved)
+        assert saved.read_bytes() == b"new woven output"
+        assert destination.read_bytes() == b"previous successful output"
+        assert not errors
+        saved.unlink()
     else:
         assert result is None
         assert destination.read_bytes() == b"previous successful output"
@@ -317,6 +336,37 @@ def test_weave_publishes_only_completed_output(tmp_path, monkeypatch, outcome):
             assert "canceled" in messages[0][0]
     assert not list(workspace.iterdir())
     assert sorted(p.name for p in tmp_path.iterdir()) == ["existing.3mf", "workspace"]
+
+
+@pytest.mark.gui
+@pytest.mark.parametrize("reported", ["requested", "renamed", "missing", "garbage"])
+def test_region_weave_uses_the_file_the_worker_really_wrote(tmp_path, reported):
+    """A locked older file still exists under the requested name."""
+    pytest.importorskip("qtpy")
+    import json
+    from types import SimpleNamespace
+
+    from layerloom.paint_main_ui import PaintWorkspaceHostMixin
+
+    requested = tmp_path / "model_woven.3mf"
+    requested.write_bytes(b"older weave")
+    actual = {"requested": requested, "renamed": tmp_path / "model_woven (2).3mf",
+              "missing": tmp_path / "gone.3mf"}.get(reported)
+    if reported == "renamed":
+        actual.write_bytes(b"new weave")
+    stdout = "a library notice\n" + (json.dumps({"output": str(actual)}) if actual else "not json") + "\n"
+    errors = []
+    window = SimpleNamespace(
+        _glb_surface_partition_supported=True, current_palette_name="Normal",
+        workspace_tabs=SimpleNamespace(currentIndex=lambda: 1), _workspace_changed=lambda index: None,
+        _error=lambda title, message: errors.append(message),
+        _run_external_tool=lambda label, command: subprocess.CompletedProcess(command, 0, stdout, ""))
+    result = PaintWorkspaceHostMixin._run_weave_subprocess(
+        window, "input.3mf", step=.16, output_path=str(requested))
+    if reported in {"requested", "renamed"}:
+        assert result == str(actual) and not errors
+    else:
+        assert result is None and len(errors) == 1
 
 
 @pytest.mark.gui

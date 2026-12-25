@@ -16,7 +16,6 @@ from functools import lru_cache
 from pathlib import Path
 import posixpath
 import re
-import tempfile
 from typing import Callable
 import zipfile
 import xml.etree.ElementTree as ET
@@ -24,6 +23,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 from .paint_model import PaintDocument, PaintMesh
+from .publish import atomic_output
 
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 MAT = "http://schemas.microsoft.com/3dmanufacturing/material/2015/02"
@@ -75,14 +75,8 @@ def _srgb_to_linear(rgb):
 def _atomic_write(path: Path, writer) -> None:
     path = path.expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    os.close(fd)
-    try:
-        writer(tmp)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+    with atomic_output(path) as staged:
+        writer(staged)
 
 
 def save_paint_document(document: PaintDocument, path: str | os.PathLike) -> None:

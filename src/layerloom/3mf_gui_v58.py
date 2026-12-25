@@ -26,6 +26,10 @@ try:
     from layerloom.runtime import log_worker_result, repair_available, worker_command, worker_process_options, worker_failure_message
 except ImportError:
     from runtime import log_worker_result, repair_available, worker_command, worker_process_options, worker_failure_message
+try:
+    from layerloom.publish import atomic_output, new_name_note
+except ImportError:
+    from publish import atomic_output, new_name_note
 
 try:
     import resource
@@ -5341,7 +5345,9 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             with tempfile.TemporaryDirectory(prefix="layerloom_geometry_save_") as work_dir:
                 staged = os.path.join(work_dir, "assigned.3mf")
                 plan = self._materialize_current_model(staged, include_assignments=True)
-                write_transformed_3mf(staged, out, np.eye(4), geometry_only=True)
+                # Never truncate the user's previous file while writing the new one.
+                with atomic_output(out) as pending:
+                    write_transformed_3mf(staged, str(pending), np.eye(4), geometry_only=True)
             self._last_transform_plan = plan
             self.transform_dirty = False
             self.document_path = out
@@ -5362,12 +5368,15 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         try:
             try:
                 from layerloom.gui_process import GuiProcessCancelled, run_gui_process
+                from layerloom.publish import publish_file
             except ImportError:
                 from gui_process import GuiProcessCancelled, run_gui_process
+                from publish import publish_file
             # Stage beside the destination so publication is one atomic rename,
             # including when the destination is on another disk. A canceled or
             # failed exporter must never truncate a previously woven file.
-            with tempfile.TemporaryDirectory(prefix=".layerloom-weave-", dir=os.path.dirname(os.path.abspath(output_path))) as output_dir:
+            with tempfile.TemporaryDirectory(prefix=".layerloom-weave-", dir=os.path.dirname(os.path.abspath(output_path)),
+                                             ignore_cleanup_errors=True) as output_dir:
                 with tempfile.TemporaryDirectory(prefix="weave-job-", dir=self._temp_dir) as job_dir:
                     staged_path = os.path.join(output_dir, os.path.basename(output_path))
                     cmd = worker_command("weave", [ "-i", input_3mf, "-o", staged_path, "--no-export-stls", "--first-layer-color", first_layer_color])
@@ -5393,8 +5402,9 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
                     if not os.path.isfile(staged_path):
                         self._error("Weave", "Weave completed, but its output file was not found. Previous output was kept.")
                         return None
-                    os.replace(staged_path, output_path)
-                    return output_path
+                    # The old file may still be open in the slicer: keep the
+                    # finished weave beside it and return where it really is.
+                    return str(publish_file(staged_path, output_path, allow_new_name=True))
         except Exception as e:
             self._error("Weave", f"Weave failed: {e}")
             return None
@@ -5459,9 +5469,14 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             )
         if not (woven and os.path.exists(woven)):
             return
+        note = new_name_note(final_woven_path, woven)
+        if note:
+            _log("WARN", f"[weave] {note}")
         completion_hook = getattr(self, "_on_weave_complete", None)
         if completion_hook is not None:
-            completion_hook(woven)
+            completion_hook(woven, [note]) if note else completion_hook(woven)
+        elif note:
+            self._warn("Saved under a new name", note)
         is_large_woven, woven_reason, _woven_info = _large_3mf_reason(woven)
         if is_large_woven:
             _log("WARN", f"[weave] large woven file entering auto-preview safe mode: {woven_reason}")

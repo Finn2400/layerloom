@@ -1,6 +1,7 @@
 """Printable surface paint: volume, material boundaries, and shared alignment."""
 
 from types import SimpleNamespace
+import os
 from pathlib import Path
 import json
 import zipfile
@@ -10,6 +11,7 @@ import numpy as np
 import pytest
 import trimesh
 
+from layerloom import publish
 from layerloom.paint_export import assign_palette, export_painted_3mf
 
 
@@ -169,14 +171,15 @@ def test_report_publication_failure_keeps_successful_geometry_and_prior_report(t
         report_path.mkdir()
     else:
         report_path.write_text("existing report", encoding="utf-8")
-        replace = paint_export.os.replace
+        replace = os.replace
 
         def replace_except_report(source, destination):
             if Path(destination) == report_path:
                 raise PermissionError("simulated Windows report file lock")
             return replace(source, destination)
 
-        monkeypatch.setattr(paint_export.os, "replace", replace_except_report)
+        monkeypatch.setattr(publish, "RETRY_DELAYS", ())
+        monkeypatch.setattr(os, "replace", replace_except_report)
     report = export_painted_3mf(document(trimesh.creation.box((2, 2, 2))), output,
                                pitch=1, layer_height=1)
     assert zipfile.is_zipfile(output)
@@ -188,6 +191,32 @@ def test_report_publication_failure_keeps_successful_geometry_and_prior_report(t
     else:
         assert report_path.read_text(encoding="utf-8") == "existing report"
     assert not list(tmp_path.glob("layerloom_paint_*"))
+
+
+def test_locked_output_keeps_the_finished_export_under_a_new_name(tmp_path, monkeypatch):
+    """Windows blocks replacing a 3MF that is still open in the slicer."""
+    output = tmp_path / "painted dragon – 彩色.3mf"
+    output.write_bytes(b"open in the slicer")
+    replace = os.replace
+
+    def locked(source, destination):
+        if Path(destination) == output:
+            raise PermissionError("used by another process")
+        return replace(source, destination)
+
+    monkeypatch.setattr(publish, "RETRY_DELAYS", ())
+    monkeypatch.setattr(os, "replace", locked)
+    report = export_painted_3mf(document(trimesh.creation.box((2, 2, 2))), output, pitch=1, layer_height=1)
+    saved = tmp_path / "painted dragon – 彩色 (2).3mf"
+    assert output.read_bytes() == b"open in the slicer"
+    assert zipfile.is_zipfile(saved)
+    assert_clean_report(report)
+    assert report["output_3mf"] == str(saved) and report["requested_output_3mf"] == str(output)
+    assert saved.name in report["warnings"][0] and report["report_written"] is True
+    audit = saved.with_suffix(".paint-report.json")
+    assert report["report_path"] == str(audit)
+    assert json.loads(audit.read_text(encoding="utf-8")) == report
+    assert set(tmp_path.iterdir()) == {output, saved, audit}
 
 
 def test_report_staging_failure_does_not_replace_existing_geometry(tmp_path, monkeypatch):
