@@ -191,7 +191,7 @@ def prepare(source: Path, home: Path, uv: Path, *, repair: bool, log) -> tuple[P
         # Supported desktop platforms have binary wheels for these dependencies.
         # Fail usefully if a release loses a wheel; never ask beginners for a C compiler.
         for package in ("numpy", "scipy", "shapely", "lxml", "manifold3d", "mapbox-earcut",
-                        "rtree", "PyQt5", "vtk", "lib3mf", "Pillow"):
+                        "rtree", "PyQt5", "vtk", "lib3mf", "Pillow", "numba", "llvmlite"):
             command.extend(["--no-build-package", package])
         if run(command, source=source, env=env, log=log) != 0:
             raise SetupError("Package installation did not finish. Check the error above and setup log, then reopen LayerLoom to retry.")
