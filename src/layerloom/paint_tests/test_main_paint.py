@@ -602,7 +602,7 @@ def test_arrange_open_uses_same_paint_aware_parser_for_glb_and_project(main_wind
     set_paint_mode(main_window, True)
     assert main_window.paint_panel.document is current
     if extension == ".glb":
-        np.testing.assert_allclose(np.ptp(current.meshes[0].vertices, axis=0), [8, 6, 4], atol=1e-5)
+        np.testing.assert_allclose(np.ptp(current.meshes[0].vertices, axis=0), [8, 4, 6], atol=1e-5)
     else:
         assert main_window.paint_panel.editor.project_path == str(source)
         np.testing.assert_array_equal(current.meshes[0].face_rgba, original.meshes[0].face_rgba)
@@ -906,7 +906,7 @@ def test_explicit_paint_glb_retains_surface_editing(main_window, monkeypatch, tm
     assert main_window.open_paint_path(source)
     assert main_window._paint_active() and main_window._shared_paint_active()
     np.testing.assert_allclose(np.ptp(main_window.paint_panel.document.meshes[0].vertices, axis=0),
-                               [8, 6, 4], atol=1e-5)
+                               [8, 4, 6], atol=1e-5)
 
 
 def test_failed_region_import_keeps_existing_document(main_window, monkeypatch, tmp_path):

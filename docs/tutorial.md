@@ -48,7 +48,9 @@ is kept, as in slicers, and LayerLoom tells you how much overlapped.
 
 A source with holes or duplicate walls needs correction before weaving;
 importing colors does not repair it. Opening a GLB while already in **Paint**
-uses the separate surface-editing workflow.
+uses the separate surface-editing workflow, which reads every file as metres and
+Y-up. If a model exported differently lies on its side, turn it with **Rotate**
+in Arrange.
 
 New models and bundled examples start centered on the plate and resting on it.
 Their size and the spacing between parts are preserved. Saved `.llpaint`

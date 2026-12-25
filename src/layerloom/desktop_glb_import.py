@@ -16,6 +16,7 @@ from scipy.cluster.vq import kmeans2
 from scipy.spatial import cKDTree
 
 from .glb_import import _add_layerloom_metadata, linear_rgb_to_srgb, rgb01_to_hex
+from .paint_io import gltf_up_to_z
 
 
 @dataclass(frozen=True)
@@ -166,7 +167,7 @@ def import_model(source, output, manifest_path, settings=ImportSettings()):
         mesh.apply_transform(transform)
         mesh.vertices *= scale
         if settings.up_axis == 'y':
-            mesh.vertices = mesh.vertices[:, [0, 2, 1]] * [1, -1, 1]
+            mesh.vertices = gltf_up_to_z(mesh.vertices)
         node_meshes.append(mesh)
     total = sum(len(m.faces) for m in node_meshes)
     if not total:

@@ -335,7 +335,36 @@ def test_glb_linear_colors_materials_texture_and_units(tmp_path, kind, expected)
                texture=kind == "texture")
     doc = load_paint_document(path)
     np.testing.assert_allclose(doc.meshes[0].face_rgba[0,:3], expected, atol=1)
-    np.testing.assert_allclose(doc.meshes[0].vertices.max(axis=0), [10,10,0], atol=1e-5)
+    # 0.01 m along glTF's up axis (Y) is 10 mm of height.
+    np.testing.assert_allclose(doc.meshes[0].vertices.max(axis=0), [10,0,10], atol=1e-5)
+
+
+def test_paint_and_arrange_stand_a_glb_the_same_way_up(tmp_path):
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("lib3mf")
+    from layerloom.desktop_glb_import import import_model
+    # 10 wide, 20 deep and 40 tall, stored the glTF way and moved by its node.
+    tower = trimesh.creation.box((.010, .040, .020))
+    red, blue = [200, 30, 30, 255], [30, 30, 200, 255]
+    top = tower.face_normals[:, 1] > .9
+    tower.visual = trimesh.visual.ColorVisuals(tower, face_colors=np.where(top[:, None], red, blue).astype(np.uint8))
+    tower.unmerge_vertices()  # A GLB stores colors per corner, so faces must not share corners.
+    scene = trimesh.Scene()
+    scene.add_geometry(tower, transform=trimesh.transformations.translation_matrix((.005, .020, .030)))
+    source, regions = tmp_path / "tower.glb", tmp_path / "regions.3mf"
+    source.write_bytes(scene.export(file_type="glb"))
+    import_model(source, regions, tmp_path / "regions.json")
+    for path in (source, regions):
+        meshes = load_paint_document(path).meshes
+        points = np.concatenate([m.vertices for m in meshes])
+        np.testing.assert_allclose([points.min(axis=0), points.max(axis=0)],
+                                   [[0, -40, 0], [10, -20, 40]], atol=1e-4)
+        triangles = np.concatenate([m.vertices[m.faces] for m in meshes])
+        rgb = np.concatenate([m.face_rgba[:, :3] for m in meshes]).astype(int)
+        # The red top is up, and the surface still faces outward.
+        assert np.array_equal(triangles[:, :, 2].min(axis=1) > 39.9, rgb[:, 0] > rgb[:, 2])
+        volume = np.einsum("ij,ij->i", triangles[:, 0], np.cross(triangles[:, 1], triangles[:, 2])).sum() / 6
+        assert volume == pytest.approx(8000, rel=1e-4)
 
 
 def test_local_baby_dragon_keeps_paint_and_both_build_instances():

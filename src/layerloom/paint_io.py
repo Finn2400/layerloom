@@ -35,6 +35,11 @@ _FORMAT = "layerloom-paint"
 _VERSION = 1
 
 
+def gltf_up_to_z(points) -> np.ndarray:
+    """Turn glTF points, which point up along Y, so that they point up along Z."""
+    return np.asarray(points)[:, [0, 2, 1]] * [1., -1., 1.]
+
+
 def _load_stage(stage: Callable[[str], None] | None, message: str) -> None:
     if stage is not None:
         stage(message)
@@ -554,7 +559,7 @@ def _load_mesh(path: Path, *, stage: Callable[[str], None] | None = None) -> Pai
         v = np.asarray(mesh.vertices, dtype=np.float64).copy()
         v = v @ transform[:3, :3].T + transform[:3, 3]
         if is_gltf:
-            v *= 1000.  # glTF normative length unit is meter.
+            v = gltf_up_to_z(v) * 1000.  # The glTF standard uses meters and Y-up.
         faces = np.asarray(mesh.faces, dtype=np.int64).copy()
         if np.linalg.det(transform[:3, :3]) < 0:
             faces = faces[:, ::-1]
@@ -615,7 +620,8 @@ def _load_mesh(path: Path, *, stage: Callable[[str], None] | None = None) -> Pai
             rgba = np.tile(DEFAULT_RGBA, (len(faces), 1))
         meshes.append(PaintMesh(f"mesh-{len(meshes):06d}", str(node), v, faces, rgba))
     if is_gltf:
-        _warn(warnings, "GLB/GLTF coordinates were converted from meters to millimeters. Check physical size before export.")
+        _warn(warnings, "GLB/GLTF files use meters and Y-up; the model was converted to millimeters and Z-up. "
+                        "Check its size and orientation before export. If it lies on its side, turn it with Rotate in Arrange.")
         _warn(warnings, "glTF appearance is sampled through trimesh; advanced material extensions and texture transforms are not supported.")
     doc = PaintDocument(meshes, str(path.resolve()), {"format": path.suffix.lower().lstrip("."), "units": "millimeter", "warnings": warnings})
     _load_stage(stage, "Checking model geometry and colors…")
