@@ -28,7 +28,8 @@ classifiers = [
 dependencies = [
   "lxml>=4.9",
   "mapbox-earcut>=1.0",
-  "manifold3d>=3.2",
+  # manifold3d 4.0 removed FillRule, which every extruded layer uses.
+  "manifold3d>=3.2,<4",
   "networkx>=2.8",
   "numpy>=1.23",
   # Numba's macOS Intel wheels stop at 0.61; other targets use its current NumPy support.

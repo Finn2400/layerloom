@@ -1290,7 +1290,7 @@ requires-dist = [
     { name = "lib3mf", marker = "extra == 'gui'", specifier = ">=2.3" },
     { name = "lib3mf", marker = "extra == 'headless'", specifier = ">=2.3" },
     { name = "lxml", specifier = ">=4.9" },
-    { name = "manifold3d", specifier = ">=3.2" },
+    { name = "manifold3d", specifier = ">=3.2,<4" },
     { name = "mapbox-earcut", specifier = ">=1.0" },
     { name = "matplotlib", marker = "extra == 'analysis'", specifier = ">=3.7" },
     { name = "matplotlib", marker = "extra == 'bench'", specifier = ">=3.7" },

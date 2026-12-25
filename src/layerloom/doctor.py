@@ -32,6 +32,7 @@ CORE_IMPORTS = (
     "manifold3d",
     "mapbox_earcut",
     "networkx",
+    "numba",
     "numpy",
     "PIL",
     "rtree",

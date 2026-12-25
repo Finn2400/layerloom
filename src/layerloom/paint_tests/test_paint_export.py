@@ -149,9 +149,13 @@ def test_work_limit_precedes_large_layer_array_allocation(tmp_path, monkeypatch)
     assert not path.exists()
 
 
-def test_old_manifold_dependency_fails_before_geometry_work(tmp_path, monkeypatch):
+@pytest.mark.parametrize("module", [
+    SimpleNamespace(Manifold=object, FillRule=object),  # before 3.2
+    SimpleNamespace(Manifold=SimpleNamespace(simplify=lambda: None)),  # 4.0 and later
+])
+def test_unsupported_manifold_dependency_fails_before_geometry_work(tmp_path, monkeypatch, module):
     from layerloom import paint_export
-    monkeypatch.setattr(paint_export, "mf", SimpleNamespace(Manifold=object))
+    monkeypatch.setattr(paint_export, "mf", module)
     with pytest.raises(RuntimeError, match="requires manifold3d 3.2"):
         export_painted_3mf(None, tmp_path / "dependency.3mf")
 

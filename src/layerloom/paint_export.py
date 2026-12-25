@@ -685,8 +685,10 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
         raise ValueError('Unknown first-layer filament')
     if mode == 'source' and first_layer_color != 'off':
         raise ValueError('First-layer filament overrides require woven or direct mode')
-    if not callable(getattr(mf.Manifold, "simplify", None)):
-        raise RuntimeError("Paint export requires manifold3d 3.2 or newer. "
+    # Check both ends of the supported range: simplify arrived in 3.2, and 4.0
+    # removed the fill rule used to extrude every layer.
+    if not callable(getattr(mf.Manifold, "simplify", None)) or not hasattr(mf, "FillRule"):
+        raise RuntimeError("Paint export requires manifold3d 3.2 or newer, but older than 4. "
                            "Update LayerLoom's dependencies before exporting.")
     for name, value in (("layer_height", layer_height), ("pitch", pitch), ("precision", precision)):
         if not math.isfinite(value) or value <= 0:
