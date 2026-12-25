@@ -196,6 +196,10 @@ class EmbeddedPVViewerV60(_V58.EmbeddedPVViewer):
                 pass
         return _V58.np.array([float(event.pos().x()), float(event.pos().y())], dtype=_V58.np.float64)
 
+    def _event_pick_pos(self, pos, *, use_interactor_pos: bool):
+        """The VTK position to pick at, for a position from ``_event_display_pos``."""
+        return (float(pos[0]), float(pos[1])) if use_interactor_pos else self._qt_to_vtk_display(pos)
+
     def _gizmo_axis_from_name(self, name) -> Optional[str]:
         if not name:
             return None
@@ -403,7 +407,8 @@ class EmbeddedPVViewerV60(_V58.EmbeddedPVViewer):
             return
         if self.tool_mode != "gizmo" or self._active_drag is not None:
             return
-        name, _actor, _cell_id, pick_pos = self._pick_at_display((float(pos[0]), float(pos[1])))
+        name, _actor, _cell_id, pick_pos = self._pick_at_display(
+            self._event_pick_pos(pos, use_interactor_pos=use_interactor_pos))
         axis_name = self._gizmo_axis_from_name(name)
         if axis_name is None or pick_pos is None:
             axis_name, pick_pos, _dist = self._pick_gizmo_ring_at_display((float(pos[0]), float(pos[1])))
@@ -425,7 +430,7 @@ class EmbeddedPVViewerV60(_V58.EmbeddedPVViewer):
                     )
                 return
             if self.tool_mode in {"surface", "plate"}:
-                self._update_surface_hover(pos)
+                self._update_surface_hover(self._qt_to_vtk_display(pos))
             return
         arr = _V58.np.asarray(pos, dtype=_V58.np.float64)
         current_angle = self._screen_angle_deg(arr, self._active_drag.center_display)
@@ -469,14 +474,14 @@ class EmbeddedPVViewerV60(_V58.EmbeddedPVViewer):
                 self.on_rotation_commit(rotation)
             return
         if self.tool_mode in {"surface", "plate"}:
-            self._commit_surface_pick_at_display((float(pos[0]), float(pos[1])))
+            self._commit_surface_pick_at_display(self._event_pick_pos(pos, use_interactor_pos=use_interactor_pos))
             return
         if self.tool_mode != "normal":
             return
         press = self._normal_click_press
         self._normal_click_press = None
         if press is not None and _V58.np.linalg.norm(pos - press) <= 4.5:
-            self._handle_left_click((float(pos[0]), float(pos[1])))
+            self._handle_left_click(self._event_pick_pos(pos, use_interactor_pos=use_interactor_pos))
 
 
 _V58.EmbeddedPVViewer = EmbeddedPVViewerV60

@@ -1353,28 +1353,35 @@ class PVWindow:
         return np.array([x, y, z], dtype=np.float64)
 
     def _pick_at_display(self, display_pos: Tuple[float, float]):
+        """Pick at a VTK position: device pixels counted from the bottom left.
+
+        Convert Qt event positions with ``_qt_to_vtk_display`` first.
+        """
         if not self.plotter or not self._picker:
             return None, None, -1, None
-        x, y = int(display_pos[0]), int(display_pos[1])
-        renderer = self.plotter.renderer
-        candidates = [(x, y)]
+        self._picker.Pick(int(display_pos[0]), int(display_pos[1]), 0.0, self.plotter.renderer)
+        actor = self._picker.GetActor()
+        if actor is None:
+            return None, None, -1, None
+        pick_pos = np.asarray(self._picker.GetPickPosition(), dtype=np.float64)
+        return self._actor_name(actor), actor, int(self._picker.GetCellId()), pick_pos
+
+    def _qt_to_vtk_display(self, display_pos):
+        """Qt counts logical pixels from the top left, VTK device pixels from the bottom left."""
+        pos = np.asarray(display_pos, dtype=np.float64).reshape(2)
         try:
-            h = int(self.plotter.window_size[1])
+            dpr = float(self.plotter.devicePixelRatioF())
         except Exception:
-            h = None
-        if h is not None:
-            fy = max(0, h - y)
-            if fy != y:
-                candidates.append((x, fy))
-        for px, py in candidates:
-            self._picker.Pick(int(px), int(py), 0.0, renderer)
-            actor = self._picker.GetActor()
-            if actor is None:
-                continue
-            pick_pos = np.asarray(self._picker.GetPickPosition(), dtype=np.float64)
-            cell_id = int(self._picker.GetCellId())
-            return self._actor_name(actor), actor, cell_id, pick_pos
-        return None, None, -1, None
+            dpr = 1.0
+        dpr = max(dpr, 1e-9)
+        try:
+            qt_height = float(self.plotter.height())
+        except Exception:
+            try:
+                qt_height = float(self.plotter.window_size[1]) / dpr
+            except Exception:
+                qt_height = float(pos[1])
+        return float(pos[0] * dpr), float((qt_height - pos[1]) * dpr)
 
     def _actor_name(self, actor) -> Optional[str]:
         for name, candidate in self.actors_by_name.items():
@@ -3584,7 +3591,7 @@ class EmbeddedPVViewer(PVWindow):
                         press = owner._normal_click_press
                         owner._normal_click_press = None
                         if press is not None and np.linalg.norm(release - press) <= 4.5:
-                            owner._handle_left_click((float(release[0]), float(release[1])))
+                            owner._handle_left_click(owner._qt_to_vtk_display(release))
                 except Exception:
                     pass
             return False

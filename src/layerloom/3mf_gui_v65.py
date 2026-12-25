@@ -276,7 +276,7 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
         self._remove_raw_interaction_handlers()
         self._ensure_experimental_interaction_observers()
         self._restore_move_preview()
-        self._active_rotation = None
+        self._restore_rotation_preview()
         if self._temp_transform_active or self._active_drag is not None:
             self._clear_temp_transform()
 
@@ -366,22 +366,6 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
         except Exception:
             pass
 
-    def _qt_to_vtk_display(self, display_pos):
-        pos = _V58.np.asarray(display_pos, dtype=_V58.np.float64).reshape(2)
-        try:
-            dpr = float(self.plotter.devicePixelRatioF())
-        except Exception:
-            dpr = 1.0
-        dpr = max(dpr, 1e-9)
-        try:
-            qt_height = float(self.plotter.height())
-        except Exception:
-            try:
-                qt_height = float(self.plotter.window_size[1]) / dpr
-            except Exception:
-                qt_height = float(pos[1])
-        return float(pos[0] * dpr), float((qt_height - pos[1]) * dpr)
-
     def _display_to_plate_point(self, display_pos, *, qt_coords: bool = True):
         if not self.plotter:
             return None
@@ -465,26 +449,6 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
             return bool(_V58.QtWidgets.QApplication.mouseButtons() & _V58.QtCore.Qt.LeftButton)
         except Exception:
             return True
-
-    def _event_display_candidates(self, event, *, use_interactor_pos: bool = False):
-        raw = []
-        for flag in (use_interactor_pos, False, True):
-            try:
-                pos = self._event_display_pos(event, use_interactor_pos=flag)
-                raw.append((pos, flag))
-            except Exception:
-                pass
-        out = []
-        seen = set()
-        for pos, flag in raw:
-            arr = _V58.np.asarray(pos, dtype=_V58.np.float64).reshape(2)
-            key = (round(float(arr[0]), 3), round(float(arr[1]), 3), bool(flag))
-            xy_key = (key[0], key[1])
-            if xy_key in seen:
-                continue
-            seen.add(xy_key)
-            out.append((arr, bool(flag)))
-        return out
 
     def _render_drag_preview(self, *, force: bool = False) -> None:
         if not self.plotter:
@@ -788,16 +752,26 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
         self._profile_finish("move-preview", profile_started, actor_count=len(self.actors_by_name))
 
     def _restore_move_preview(self) -> None:
-        if self._active_move is None:
-            return
-        base_matrices: Dict[str, Optional[object]] = self._active_move.get("base_matrices", {})
+        drag, self._active_move = self._active_move, None
+        if drag is not None:
+            self._restore_drag_preview(drag)
+
+    def _restore_rotation_preview(self) -> None:
+        drag, self._active_rotation = self._active_rotation, None
+        if drag is not None:
+            self._hide_rotation_feedback()
+            self._set_gizmo_axis_emphasis()
+            self._restore_drag_preview(drag)
+
+    def _restore_drag_preview(self, drag) -> None:
+        """Put every part back where it was when this drag started."""
+        base_matrices: Dict[str, Optional[object]] = drag.get("base_matrices", {})
         for name, actor in self.actors_by_name.items():
             base = base_matrices.get(name)
             try:
                 actor.SetUserMatrix(None if base is None else self._vtk_matrix(base))
             except Exception:
                 pass
-        self._active_move = None
         self._clear_hover_model_pick_cache()
         self._set_point_labels_visible(True)
         self._set_camera_drag_enabled(True)
@@ -806,6 +780,8 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
             if self.selection_outline_actor is not None:
                 self.selection_outline_actor.SetUserMatrix(None)
             self._rebuild_selection_outline()
+            if drag.get("base_bounds"):
+                self.set_plate_warning(not self._bounds_inside_plate(drag["base_bounds"]), render=False)
             self.plotter.render()
         except Exception:
             pass
@@ -1178,11 +1154,7 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
     def _qt_mouse_press(self, event, *, use_interactor_pos: bool = False):
         if event.button() != _V58.QtCore.Qt.LeftButton:
             return False
-        candidates = self._event_display_candidates(event, use_interactor_pos=use_interactor_pos)
-        if not candidates:
-            return False
-        qt_pos = candidates[0][0]
-        qt_display = (float(qt_pos[0]), float(qt_pos[1]))
+        qt_display = (float(event.pos().x()), float(event.pos().y()))
         if self.tool_mode == "move":
             vtk_display = self._qt_to_vtk_display(qt_display)
             name, _actor, _cell_id, _pick_pos = self._pick_model_for_press(vtk_display)
@@ -1208,13 +1180,8 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
                 tolerance_px=self.ROTATION_RING_PRESS_TOLERANCE_PX,
             )
             if axis_name is None or pick_pos is None:
-                for pos, _flag in candidates:
-                    display = (float(pos[0]), float(pos[1]))
-                    name, _actor, _cell_id, candidate_pick = self._pick_at_display(display)
-                    axis_name = self._gizmo_axis_from_name(name)
-                    if axis_name is not None and candidate_pick is not None:
-                        pick_pos = candidate_pick
-                        break
+                name, _actor, _cell_id, pick_pos = self._pick_at_display(vtk_display)
+                axis_name = self._gizmo_axis_from_name(name)
             if axis_name is None or pick_pos is None:
                 self._set_camera_drag_enabled(True)
                 return False
@@ -1282,7 +1249,7 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
             self._restore_move_preview()
             handled = True
         if self._active_rotation is not None:
-            self._finish_rotation_drag()
+            self._restore_rotation_preview()
             handled = True
         if self._active_drag is not None:
             self._clear_temp_transform()
