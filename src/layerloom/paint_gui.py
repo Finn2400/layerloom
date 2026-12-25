@@ -21,6 +21,7 @@ from qtpy import QtCore, QtGui, QtWidgets
 import vtk
 
 from . import file_dialogs
+from .display_scale import OwnScreenPixels, fit_to_screen, start_qt
 from .export_feedback import ExportResultDock, slicer_instruction
 from .paint_model import PaintDocument
 from .paint_export_control import DEFAULT_MEMORY_BUDGET_BYTES, ExportCancelled, estimate_export_resources
@@ -56,7 +57,7 @@ class ToolSettingsMenu(QtWidgets.QMenu):
         super().mousePressEvent(event)
 
 
-class PaintInteractor(QtInteractor):
+class PaintInteractor(OwnScreenPixels, QtInteractor):
     """Consume painting gestures while retaining right/middle camera gestures."""
 
     def __init__(self, owner, parent=None):
@@ -254,7 +255,7 @@ class PaintWindow(QtWidgets.QMainWindow):
     def __init__(self, path=None, *, document: PaintDocument | None = None, parent=None):
         super().__init__(parent)
         self.setAttribute(QtCore.Qt.WA_DeleteOnClose)
-        self.resize(1250, 850)
+        fit_to_screen(self, 1250, 850)
         self.document = None
         self.project_path = None
         self.dirty = False
@@ -1617,7 +1618,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", nargs="?", help="3MF, GLB, mesh, or .llpaint project")
     args = parser.parse_args(argv)
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv[:1])
+    app = start_qt(sys.argv[:1])
     app.setApplicationName("LayerLoom Paint")
     window = PaintWindow(args.path)
     window.show()

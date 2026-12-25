@@ -15,8 +15,8 @@ import os
 import sys
 from typing import Dict, Optional
 
+from layerloom.display_scale import OwnScreenPixels, start_qt
 from layerloom.paint_main_ui import PaintWorkspaceHostMixin
-
 from layerloom.transform_3mf import Bounds3D
 
 try:
@@ -37,7 +37,7 @@ _V58 = _V62._V58
 _BASE_VIEWER = _V58.EmbeddedPVViewer
 
 
-class V65InteractiveQtInteractor(_V58.QtInteractor):
+class V65InteractiveQtInteractor(OwnScreenPixels, _V58.QtInteractor):
     def __init__(self, owner, parent=None):
         # All scene changes and native camera interaction request rendering.
         # Avoid QtInteractor's default 5 Hz redraw of an unchanged/hidden model.
@@ -2446,7 +2446,7 @@ def create_main_window():
     if not _V58._QT_OK:
         raise RuntimeError("Qt dependencies are unavailable; cannot launch v65.")
 
-    app = _V58.QtWidgets.QApplication.instance() or _V58.QtWidgets.QApplication(sys.argv)
+    app = start_qt(sys.argv)
     app.setApplicationName("LayerLoom")
     app.setStyle("Fusion")
 

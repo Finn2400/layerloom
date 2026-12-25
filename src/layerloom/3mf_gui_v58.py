@@ -1590,6 +1590,7 @@ def _filter_by_bw_visibility(entries, add_k: bool, add_w: bool):
 try:
     from qtpy import QtCore, QtGui, QtWidgets
     from layerloom import file_dialogs
+    from layerloom.display_scale import fit_to_screen
     from pyvistaqt import QtInteractor
 
     _QT_OK = True
@@ -1632,6 +1633,16 @@ class OverlayHostWidget(QtWidgets.QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.owner._position_viewer_overlays()
+
+
+class TextColumn(QtWidgets.QWidget):
+    """A column that asks for the height its wrapped texts need at its width."""
+
+    def event(self, event):
+        handled = super().event(event)
+        if event.type() in (QtCore.QEvent.Resize, QtCore.QEvent.LayoutRequest) and self.layout() is not None:
+            self.setMinimumHeight(self.layout().minimumHeightForWidth(self.width()))
+        return handled
 
 
 class EmbeddedPVViewer(PVWindow):
@@ -2063,13 +2074,13 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         super().__init__()
         set_log_level("INFO")
         self.setWindowTitle(APP_TITLE)
-        self.resize(1540, 980)
-        self.setMinimumSize(1100, 720)
+        fit_to_screen(self, 1540, 980, least=(1100, 600))
         self.setStyleSheet(
             """
             QMainWindow { background: #1f1f1f; color: #e9e9e9; }
             QWidget { color: #e9e9e9; font-size: 12px; }
             QFrame#sidebarFrame { background: #232323; border-left: 1px solid #3a3a3a; }
+            QScrollArea#sidebarScroll { background: transparent; border: none; padding: 0; }
             QFrame#overlayFrame { background: rgba(30, 30, 30, 175); border-radius: 8px; }
             QLabel#muted { color: #b7b7b7; }
             QLabel#titleValue { color: #ffffff; font-weight: 600; }
@@ -2180,7 +2191,13 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         side_layout.setSpacing(12)
         splitter_right = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         splitter_right.setChildrenCollapsible(False)
-        side_layout.addWidget(splitter_right, 1)
+        side_scroll = QtWidgets.QScrollArea()  # In a short window this column scrolls; squeezed, it would be unreadable.
+        side_scroll.setObjectName("sidebarScroll")
+        side_scroll.setWidgetResizable(True)
+        side_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        side_scroll.setWidget(splitter_right)
+        splitter_right.setAutoFillBackground(False)
+        side_layout.addWidget(side_scroll, 1)
 
         parts_box = QtWidgets.QGroupBox("Parts")
         parts_layout = QtWidgets.QVBoxLayout(parts_box)
@@ -2200,7 +2217,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         parts_layout.addWidget(self.parts_table)
         splitter_right.addWidget(parts_box)
 
-        lower_right = QtWidgets.QWidget()
+        lower_right = TextColumn()
         lower_layout = QtWidgets.QVBoxLayout(lower_right)
         lower_layout.setContentsMargins(0, 0, 0, 0)
         lower_layout.setSpacing(10)
@@ -2273,6 +2290,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         self.palette_scroll = QtWidgets.QScrollArea()
         self.palette_scroll.setWidgetResizable(True)
         self.palette_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.palette_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.palette_inner = QtWidgets.QWidget()
         self.palette_grid = QtWidgets.QGridLayout(self.palette_inner)
         self.palette_grid.setContentsMargins(0, 0, 0, 0)
@@ -2492,7 +2510,10 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         host_rect = self.viewer_host.rect()
         self.viewer_top_overlay.adjustSize()
         self.camera_overlay.adjustSize()
-        max_w = max(340, host_rect.width() - (margin * 3) - self.camera_overlay.width())
+        max_w = host_rect.width() - (margin * 3) - self.camera_overlay.width()
+        # The tools can give up a few pixels unnoticed. With less room, the camera buttons go to the lower right.
+        lower = max_w < self.viewer_top_overlay.minimumSizeHint().width() - 20
+        max_w = max(340, host_rect.width() - margin * 2) if lower else max_w
         self.viewer_top_overlay.setMaximumWidth(max_w)
         width = min(max_w, self.viewer_top_overlay.sizeHint().width())
         layout = self.viewer_top_overlay.layout()
@@ -2501,7 +2522,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         self.viewer_top_overlay.move(margin, margin)
         self.camera_overlay.move(
             max(margin, host_rect.width() - self.camera_overlay.width() - margin),
-            margin,
+            max(margin, host_rect.height() - self.camera_overlay.height() - margin) if lower else margin,
         )
         if hasattr(self, "viewer_empty_hint"):
             max_w = min(520, max(260, host_rect.width() - 140))
@@ -2574,7 +2595,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             empty.setObjectName("muted")
             self.palette_grid.addWidget(empty, 0, 0)
             return
-        cols = 6
+        cols = 5  # As many as fit beside the scroll bar when the column is at its narrowest.
         for idx, entry in enumerate(self.current_palette):
             btn = PaletteSwatchButton(entry)
             btn.clicked.connect(lambda _checked=False, e=entry: self._assign_selected(e))
@@ -3464,41 +3485,3 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             _log("WARN", f"Could not clean window previews on exit: {e}")
         gc.collect()
         super().closeEvent(event)
-
-
-def main():
-    global PALETTES_DIR, PALETTE_FILES
-    try:
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-    except NameError:
-        script_dir = os.getcwd()
-
-    PALETTES_DIR = os.path.join(script_dir, "palettes")
-    if not os.path.isdir(PALETTES_DIR):
-        _log("WARN", f"'palettes' directory not found at {PALETTES_DIR}. Using dummy palette data.")
-        PALETTES_DIR = ""
-    PALETTE_FILES = {
-        "Simple": os.path.join(PALETTES_DIR, "simple_palette.json"),
-        "Normal": os.path.join(PALETTES_DIR, "normal_palette.json"),
-        "Full": os.path.join(PALETTES_DIR, "full_palette.json"),
-        CALIBRATED_CMY_NORMAL_NAME: os.path.join(PALETTES_DIR, CALIBRATED_CMY_NORMAL_FILENAME),
-    }
-
-    try:
-        if hasattr(sys, "_MEIPASS") and trimesh is not None:
-            trimesh.constants.GLTF_VALIDATOR = os.path.join(sys._MEIPASS, "gltf_validator")
-    except Exception:
-        pass
-
-    if not _QT_OK:
-        raise RuntimeError("Qt dependencies are unavailable; cannot launch v58.")
-
-    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(sys.argv)
-    app.setApplicationName("LayerLoom")
-    window = QtAssignColorsApp()
-    window.show()
-    return app.exec_()
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
