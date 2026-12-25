@@ -218,7 +218,6 @@ def _write_scene(path: Path, *parts) -> Path:
 
 def _split(source: Path, mode: str, *, levels: int = 3) -> dict[str, float]:
     """Volume of every part the glb-split command writes, by its source color or kind."""
-    trimesh = pytest.importorskip("trimesh")
     from layerloom import worker
     from layerloom.ingest import read_parts
 

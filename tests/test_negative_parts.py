@@ -42,7 +42,7 @@ def write(path, objects, item, **files):
     return path
 
 
-def orca(path, *parts, paint=None, transforms={}):
+def orca(path, *parts, paint=None, transforms={}, item='<item objectid="99"/>'):
     """One object made of (name, mesh, kind) parts, as Orca and Bambu Studio save it."""
     objects = "".join(f'<object id="{i}" name="{name}">{mesh_xml(mesh, paint if i == 1 else None)}</object>'
                       for i, (name, mesh, _kind) in enumerate(parts, 1))
@@ -51,8 +51,7 @@ def orca(path, *parts, paint=None, transforms={}):
     listed = "".join(f'<part id="{i}" subtype="{kind}"><metadata key="name" value="{name}"/></part>'
                      for i, (name, _mesh, kind) in enumerate(parts, 1))
     return write(path, objects + f'<object id="99"><components>{components}</components></object>',
-                 '<item objectid="99"/>',
-                 model_settings=f'<config><object id="99"><metadata key="extruder" value="1"/>{listed}</object></config>',
+                 item, model_settings=f'<config><object id="99"><metadata key="extruder" value="1"/>{listed}</object></config>',
                  project_settings='{"filament_colour": ["#FF0000", "#0000FF"]}')
 
 
@@ -207,3 +206,26 @@ def test_contour_mode_refuses_a_cut_beyond_its_memory_budget(tmp_path):
         TriangleStore(path, tmp_path / "small", memory_budget_mib=16, reserve_disk_bytes=0)
     with TriangleStore(path, tmp_path / "enough", memory_budget_mib=64, reserve_disk_bytes=0) as store:
         assert len(store.parts) == 1
+
+
+@pytest.mark.parametrize("reader", READERS)
+def test_parts_keep_their_order(tmp_path, reader):
+    """The later part wins where two overlap, so a cut must not reorder the list."""
+    names = ["third", "first", "second", "fifth", "fourth"]
+    spread = [(name, BODY.copy().apply_translation((0, 40 * i, 0)), "normal_part") for i, name in enumerate(names)]
+    plain, _notes = read(reader, orca(tmp_path / "plain.3mf", *spread), tmp_path / "scratch")
+    assert [name for name, *_ in plain] == names
+    hole = ("hole", HOLE.copy().apply_translation((0, 80, 0)), "negative_part")
+    found, _notes = read(reader, orca(tmp_path / "cut.3mf", *spread[:4], hole, *spread[4:]), tmp_path / "scratch")
+    assert [name for name, *_ in found] == names
+    assert volumes(found) == {name: 6000 if name == "second" else 8000 for name in names}
+
+
+@pytest.mark.parametrize("reader", READERS)
+def test_every_copy_of_an_object_is_cut(tmp_path, reader):
+    path = orca(tmp_path / "twice.3mf", ("body", BODY, "normal_part"), ("hole", HOLE, "negative_part"),
+                item='<item objectid="99"/><item objectid="99" transform="0 1 0 -1 0 0 0 0 1 50 0 5"/>')
+    found, _notes = read(reader, path, tmp_path / "scratch")
+    solids = [trimesh.Trimesh(points, faces) for _name, points, faces in found]
+    assert [solid.volume for solid in solids] == pytest.approx([6000, 6000], abs=1e-2)
+    assert np.allclose([solid.bounds.mean(axis=0) for solid in solids], [(0, 0, 10), (50, 0, 15)], atol=1e-4)

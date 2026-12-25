@@ -650,8 +650,8 @@ def _flatten_parts(
                         negatives.append((direct_kinds[comp_oid][1], leaf, len(parts_raw) - first_part))
                     else:
                         _append_leaf(leaf, comp_label)
-            for part in parts_raw[first_part:]:
-                part["negatives"] = negatives
+            for position, part in enumerate(parts_raw[first_part:]):
+                part["negatives"], part["position"] = negatives, position
         else:
             for leaf in _iter_reachable_leaves(models, root_member, base_oid, base_tf_mm, build_label, warnings):
                 _append_leaf(leaf, build_label)
@@ -687,36 +687,37 @@ def _apply_part_kinds(parts, meshes_by_member, part_kinds, notes: List[str]):
     """Leave out helper shapes and cut out negative parts, as slicers do.
 
     A part that changes gets a ``mesh`` of its own; the others stay on disk.
+    Parts keep their order, because the later one wins where two overlap.
     """
-    groups: Dict[int, Tuple[NegativeParts, List[Dict[str, object]]]] = {}
-    for part in parts:
-        listed = part.get("negatives") or []
-        if id(listed) not in groups:
-            negatives = NegativeParts(notes)
-            for name, leaf, after in listed:
-                if str(leaf["object_id"]) in meshes_by_member.get(str(leaf["member"]), {}):
-                    negatives.add(name, *_leaf_arrays(str(leaf["member"]), str(leaf["object_id"]),
-                                                      leaf["tf_mm_total"], meshes_by_member), after=after)
-            groups[id(listed)] = negatives, []
-        groups[id(listed)][1].append(part)
+    cutters: Dict[int, NegativeParts] = {}
     kept = []
-    for negatives, group in groups.values():
-        for index, part in enumerate(group):
-            member, oid = str(part["leaf_member"]), str(part["leaf_obj_id"])
-            ranges = part_kinds.get(oid, {}).get("ranges", [])
-            changes = any(kind != PART for *_, kind, _name in ranges)
-            if not (negatives or changes) or oid not in meshes_by_member.get(member, {}):
-                kept.append(part)
-                continue
-            label = str(part["label"])
-            points, faces = _leaf_arrays(member, oid, part["tf_mm_total"], meshes_by_member)
-            if changes:
-                points, faces = part["mesh"] = printable_mesh(points, faces, ranges, notes, name=label)
-            result = negatives.cut(label, points, faces, index=index) if len(faces) else None
-            if result is not None:
-                points, faces = part["mesh"] = result[:2]
-            if len(faces):
-                kept.append(part)
+    for part in parts:
+        negatives = None
+        if part.get("negatives"):  # All parts of one placed object share this list.
+            listed = part["negatives"]
+            negatives = cutters.get(id(listed))
+            if negatives is None:
+                negatives = cutters[id(listed)] = NegativeParts(notes)
+                for name, leaf, after in listed:
+                    if str(leaf["object_id"]) in meshes_by_member.get(str(leaf["member"]), {}):
+                        negatives.add(name, *_leaf_arrays(str(leaf["member"]), str(leaf["object_id"]),
+                                                          leaf["tf_mm_total"], meshes_by_member), after=after)
+        member, oid = str(part["leaf_member"]), str(part["leaf_obj_id"])
+        ranges = part_kinds.get(oid, {}).get("ranges", [])
+        changes = any(kind != PART for *_, kind, _name in ranges)
+        if not (negatives or changes) or oid not in meshes_by_member.get(member, {}):
+            kept.append(part)
+            continue
+        label = str(part["label"])
+        points, faces = _leaf_arrays(member, oid, part["tf_mm_total"], meshes_by_member)
+        if changes:
+            points, faces = part["mesh"] = printable_mesh(points, faces, ranges, notes, name=label)
+        result = negatives.cut(label, points, faces, index=part["position"]) if negatives and len(faces) else None
+        if result is not None:
+            points, faces = part["mesh"] = result[:2]
+        if len(faces):
+            kept.append(part)
+    for negatives in cutters.values():
         negatives.report()
     if not kept:
         raise RuntimeError("Nothing is left to print: helper shapes or negative parts take up the whole model.")
