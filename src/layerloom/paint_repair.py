@@ -15,7 +15,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
 from .paint_model import PaintDocument, PaintMesh
-from .surface_field_weave import mesh_defects
+from .surface_field_weave import equal_points, mesh_defects
 
 
 def _check_manifold_api():
@@ -68,8 +68,8 @@ def _precision_regularize(vertices, faces, translations, maximum):
             tri = encoded[faces]
             normals = np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
             zero = np.all(normals==0,axis=1)
-            _,inverse,counts = np.unique(encoded,axis=0,return_inverse=True,return_counts=True)
-            duplicates = np.flatnonzero(counts[inverse]>1)
+            inverse = equal_points(encoded)
+            duplicates = np.flatnonzero(np.bincount(inverse)[inverse]>1)
             _,first = np.unique(inverse,return_index=True)
             duplicates = np.setdiff1d(duplicates,first)
             if not len(duplicates) and not np.any(zero):

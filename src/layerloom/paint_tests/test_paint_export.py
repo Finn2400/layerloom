@@ -278,6 +278,20 @@ def test_xy_precision_cannot_silently_remove_a_tall_disconnected_component(tmp_p
     assert not output.with_suffix(".paint-report.json").exists()
 
 
+def test_a_pointed_tip_may_end_in_a_speck(tmp_path):
+    """A tip that just reaches the middle of a layer once stopped the whole export."""
+    tower = trimesh.creation.box((2, 2, 2), trimesh.transformations.translation_matrix((5, 0, 1)))
+    cone = trimesh.creation.cone(radius=2, height=1.5001, sections=24)
+    doc = document(tower, cone)
+    for mesh in doc.meshes:
+        mesh.face_rgba[:] = [0, 255, 255, 255]
+    report = export_painted_3mf(doc, tmp_path / "tip.3mf", layer_height=1)
+    assert_clean_report(report)
+    assert report["omitted_tips"] == 1
+    lower_half = 12 * np.sin(2 * np.pi / 24) * (2 * 1.0001 / 1.5001) ** 2
+    assert report["output_volume_mm3"] == pytest.approx(8 + lower_half, rel=1e-3)
+
+
 def test_layer_holes_are_preserved(tmp_path):
     annulus = trimesh.creation.annulus(r_min=1, r_max=2, height=2, sections=16)
     report = export_painted_3mf(document(annulus), tmp_path / "hole.3mf", pitch=0.5, layer_height=0.5)

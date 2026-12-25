@@ -9,6 +9,7 @@ resulting exterior is layer-stepped. Source meshes stay intact.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from functools import cache
 import json
 import math
 from pathlib import Path
@@ -344,12 +345,14 @@ def _polygonal(geometry: Any, precision: float):
     return shapely.union_all(list(polygons(geometry)), grid_size=precision)
 
 
-def _layer_domain(cross_section: Any, *, precision: float, layer_index: int):
-    """Snap layer coordinates only after checking that no source island vanishes.
+def _layer_domain(cross_section: Any, *, precision: float, layer_index: int,
+                  shown_elsewhere: Callable[[Any], bool] | None = None):
+    """Snap layer coordinates only after checking that no source solid vanishes.
 
     Coverage checks against an already-snapped domain cannot detect an island
     that disappeared during snapping. Compare each unsnapped island explicitly;
     otherwise a narrow, separate solid could be omitted from a successful export.
+    ``shown_elsewhere`` can allow a loss: see ``_printed_in_other_layers``.
     """
     original = planar_region(cross_section, precision=0.0)
     domain = shapely.set_precision(original, precision)
@@ -359,13 +362,33 @@ def _layer_domain(cross_section: Any, *, precision: float, layer_index: int):
     # This prevents the measurement itself from rounding a tiny island away.
     snapped = shapely.set_precision(domain, 0.0)
     for island in polygons(original):
-        if shapely.intersection(island, snapped).area <= 0:
+        if shapely.intersection(island, snapped).area <= 0 and not (shown_elsewhere and shown_elsewhere(island)):
             raise ValueError(
                 f"Layer {layer_index}: XY precision {precision:g} mm would remove "
                 "a disconnected source component. Reduce the export precision "
                 "value to retain it; no output was written."
             )
     return domain
+
+
+def _printed_in_other_layers(island: Any, layer: int, bodies, midpoints: np.ndarray, precision: float) -> bool:
+    """Whether the solid that ends in this tiny ``island`` is printed elsewhere.
+
+    A pointed tip can reach a hair above the middle of a layer. Its section
+    there is too small to print, and leaving it out loses nothing visible. A
+    separate solid that is this thin in every layer must not vanish unnoticed.
+    """
+    point = shapely.point_on_surface(island)
+    place = np.append(shapely.get_coordinates(point), midpoints[layer])
+    for body in bodies:
+        low, high = np.reshape(body.bounding_box(), (2, 3))
+        if (np.any(place < low - precision) or np.any(place > high + precision) or
+                not shapely.dwithin(planar_region(body.slice(place[2]), precision=0), point, precision)):
+            continue
+        heights = midpoints[(midpoints >= low[2]) & (midpoints < high[2])]
+        heights = heights[np.argsort(np.abs(heights - (low[2] + high[2]) / 2))]  # Usually widest near its middle.
+        return any(not planar_region(body.slice(z), precision=precision).is_empty for z in heights)
+    return False
 
 
 def _grid_pieces(region: Any, *, pitch: float, origin: np.ndarray, precision: float,
@@ -681,72 +704,85 @@ def _correct_filament_vertices(mesh: trimesh.Trimesh, maximum: float, *, control
 
 
 def _finalize_filament(solid: mf.Manifold, token: str, precision: float, *, control: ExportControl | None = None):
-    """Validate one physical filament, retaining every disconnected region."""
+    """Validate one physical filament, retaining every disconnected region.
+
+    Boolean triangulation can leave a nearly collinear triangle that collapses
+    in a slicer's float32 coordinates. The mildest remedy that works is used:
+
+    1. Simplify by at most four float32 steps at the slicer's plate position.
+    2. Move only the implicated vertices. This also separates point contacts,
+       where simplifying further may delete a disconnected region.
+    3. Simplify by up to half the declared precision. This can shift a whole
+       surface, so it comes last.
+
+    Simplification that removes a positive component is never accepted. All
+    geometry and inter-material checks are repeated on the result.
+    """
+    from layerloom.paint_sub_layer import _encoded_checks
     if solid.status() != mf.Error.NoError or solid.num_tri() == 0:
         raise ValueError(f"Could not union printable {token} regions")
-    original_solid = solid
     if control is not None:
         control.check_memory(int(solid.num_tri()) * 2048, stage="material geometry validation")
-    original_components = _solid_component_count(original_solid)
+    components = _solid_component_count(solid)
     placed_extrema = np.asarray(solid.bounding_box(), dtype=float).reshape(2, 3) + (128, 128, 0)
     placed_ulp = float(np.max(np.abs(np.spacing(placed_extrema.astype(np.float32)))))
     cleanup_limit = max(precision / 2, placed_ulp * 4)
-    cleanup_candidates = sorted({0.0, precision / 10, precision / 2,
-                                 placed_ulp, placed_ulp * 2, cleanup_limit})
-    numerical_tolerance = 0.0
-    for numerical_tolerance in cleanup_candidates:
+
+    def simplified(tolerance):
+        """The solid simplified by ``tolerance``, with its mesh and remaining defects."""
         if control is not None:
             control.checkpoint()
-        if numerical_tolerance:
-            # Boolean triangulation can leave a nearly collinear triangle
-            # that collapses in a slicer's float32 coordinates. Manifold's
-            # bounded simplification retains a subset of original vertices;
-            # it moves surfaces by less than this declared numerical bound.
-            # A fine XY grid can be smaller than the float32 spacing at the
-            # slicer plate position, so include a measured 1–4 ULP bound.
-            # Never accept simplification that removes a positive component.
-            # All geometry and inter-material checks are repeated below.
-            solid = original_solid.simplify(numerical_tolerance)
-            if _solid_component_count(solid) != original_components:
-                continue
-        data = solid.to_mesh()
-        mesh = trimesh.Trimesh(np.asarray(data.vert_properties)[:, :3],
-                              np.asarray(data.tri_verts), process=False)
-        from layerloom.paint_sub_layer import _encoded_checks
-        _, _, _, defects, placed_defects, _, _ = _encoded_checks(mesh)
-        if not any(defects.values()) and not any(placed_defects.values()):
-            break
-        if not (defects["zero_area_triangles"] or placed_defects["zero_area_triangles"]):
-            break
-    vertex_correction = None
-    if any(defects.values()) or any(placed_defects.values()):
-        # A point-contact collision can require moving one implicated vertex;
-        # simplifying further may delete a disconnected material region. Use
-        # bounded local correction of the original indexed geometry instead.
-        original_data = original_solid.to_mesh64()
-        original_mesh = trimesh.Trimesh(np.asarray(original_data.vert_properties)[:, :3],
-                                       np.asarray(original_data.tri_verts), process=False)
+        result = solid.simplify(tolerance) if tolerance else solid
+        if tolerance and _solid_component_count(result) != components:
+            return None
+        data = result.to_mesh()
+        mesh = trimesh.Trimesh(np.asarray(data.vert_properties)[:, :3], np.asarray(data.tri_verts), process=False)
+        return result, mesh, *_encoded_checks(mesh)[3:5]
+
+    def usable(candidate):
+        return candidate is not None and not any(candidate[2].values()) and not any(candidate[3].values())
+
+    def corrected():
+        data = solid.to_mesh64()
+        original = trimesh.Trimesh(np.asarray(data.vert_properties)[:, :3], np.asarray(data.tri_verts), process=False)
+        mesh, detail = _correct_filament_vertices(original, max(cleanup_limit, placed_ulp * 16), control=control)
+        if int(mesh.body_count) != components:
+            raise ValueError("local correction changed the number of components")
+        result = mf.Manifold(mf.Mesh64(np.ascontiguousarray(mesh.vertices),
+                                       np.ascontiguousarray(mesh.faces, dtype=np.uint64)))
+        return (result, mesh, detail["encoded_defects"], detail["placed_defects"]), detail
+
+    steps = sorted({precision / 10, precision / 2, placed_ulp, placed_ulp * 2, placed_ulp * 4})
+    fine = [step for step in steps if step <= placed_ulp * 4]
+    tolerance, correction = 0.0, None
+    best = simplified(0.0)
+    if not usable(best) and (best[2]["zero_area_triangles"] or best[3]["zero_area_triangles"]):
+        for step in fine:
+            candidate = simplified(step)
+            if usable(candidate):
+                tolerance, best = step, candidate
+                break
+    if not usable(best):
         try:
-            mesh, vertex_correction = _correct_filament_vertices(original_mesh,
-                                                max(cleanup_limit, placed_ulp * 16), control=control)
+            best, correction = corrected()
         except ValueError as error:
-            raise ValueError(f"Filament {token} could not pass bounded float32 correction: {error}") from error
-        if int(mesh.body_count) != original_components:
-            raise ValueError(f"Filament {token}: local correction changed the number of components")
-        solid = mf.Manifold(mf.Mesh64(np.ascontiguousarray(mesh.vertices),
-                                      np.ascontiguousarray(mesh.faces, dtype=np.uint64)))
-        numerical_tolerance = 0.0
-        defects = vertex_correction["encoded_defects"]
-        placed_defects = vertex_correction["placed_defects"]
+            for step in steps[len(fine):]:
+                candidate = simplified(step)
+                if usable(candidate):
+                    tolerance, best = step, candidate
+                    break
+            else:
+                raise ValueError(f"Filament {token} could not pass bounded float32 correction: {error}") from error
+    solid, mesh, defects, placed_defects = best
     audit = {"triangles": int(len(mesh.faces)), "volume_mm3": float(mesh.volume),
              "components": int(mesh.body_count), "defects": defects,
-             "numerical_simplification_tolerance_mm": numerical_tolerance,
+             "numerical_simplification_tolerance_mm": tolerance,
              "numerical_simplification_limit_mm": cleanup_limit,
              "placed_float32_ulp_mm": placed_ulp,
-             "components_before_numerical_cleanup": original_components,
+             "components_before_numerical_cleanup": components,
              "components_after_numerical_cleanup": int(mesh.body_count),
              "placed_float32_defects": placed_defects,
-             "local_vertex_correction": vertex_correction}
+             "local_vertex_correction": correction}
     return mesh, solid, audit
 
 
@@ -838,6 +874,14 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
     max_coverage = max_overlap = 0.0
     max_interior_gap = 0.0
     sampled_cells = nonempty_layers = 0
+    bodies = cache(source.decompose)  # Only needed if a section contains a tiny speck.
+    omitted_tips = []
+
+    def shown_elsewhere(island) -> bool:
+        shown = _printed_in_other_layers(island, layer, bodies(), midpoints, precision)
+        omitted_tips.extend([layer] * shown)
+        return shown
+
     control.stage("Sampling layers")
     resolved_first_layer = None
     layer_spans = {part["audit"]["layer_index"]: None for part in retained}
@@ -846,7 +890,8 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
         control.checkpoint()
         low, high = z0 + layer * layer_height, min(zmax, z0 + (layer + 1) * layer_height)
         z = midpoints[layer]
-        domain = _layer_domain(source.slice(z), precision=precision, layer_index=layer)
+        domain = _layer_domain(source.slice(z), precision=precision, layer_index=layer,
+                               shown_elsewhere=shown_elsewhere)
         if not domain.is_empty:
             nonempty_layers += 1
             regions, cells, coverage, overlap, interior_gap, partition_area = _partition_layer(
@@ -911,7 +956,7 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
     source_volume = float(source.volume())
     # Source topology and the search index are no longer needed. Releasing
     # them before the largest final unions keeps these phases from overlapping.
-    del surface, source, face_recipes, source_parts, midpoints
+    del surface, source, bodies, face_recipes, source_parts, midpoints
     control.release_source_working_memory()
 
     items, material_rows, final_solids = [], [], []
@@ -1004,7 +1049,7 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
         "layer_sampled_volume_mm3": layer_sampled_volume,
         "retained_sub_layer_volume_mm3": retained_volume,
         "retained_sub_layer_parts": retained_rows,
-        "parts_too_thin_to_print": too_thin,
+        "parts_too_thin_to_print": too_thin, "omitted_tips": len(omitted_tips),
         "boundary_snap_volume_change_mm3": layer_sampled_volume - midpoint_source_volume,
         "output_volume_mm3": output_volume,
         "relative_volume_change": (output_volume - source_volume) / source_volume,
@@ -1023,7 +1068,8 @@ def export_painted_3mf(document: Any, path: str | Path, *, layer_height: float =
             "Material interfaces use the reported tiny priority offset to avoid point/edge contacts; "
             "color specks thinner than that offset join their neighbors.",
             "Positive objects missed by midpoint sampling are retained separately, with one interior paint sample per layer piece.",
-            "Thin features within a larger connected object still follow midpoint sampling.",
+            "Thin features within a larger connected object still follow midpoint sampling; "
+            "the end of a pointed tip is left out where it is narrower than the geometry precision.",
             "Use this layer height for first and subsequent slicer layers; disable adaptive layers.",
             "Geometry validation only; slicer preview and physical color proof remain necessary.",
         ],
