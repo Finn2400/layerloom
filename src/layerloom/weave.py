@@ -44,7 +44,7 @@ from collections import defaultdict
 
 from layerloom.contour_options import ContourOptions, add_contour_arguments, contour_options_from_args
 from layerloom.ingest import read_parts
-from layerloom.mesh_xml import read_outline
+from layerloom.mesh_xml import read_outline, root_model_name
 from layerloom.normalize_3mf_import import normalize_3mf_import
 from layerloom.strata import slice_interval, slice_repeating
 from layerloom.group_by_color import group_by_color, write_color_stls
@@ -108,21 +108,14 @@ def _section(title: str) -> None:
 
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 NS = {"m": CORE_NS}
-M = lambda t: f"{{{CORE_NS}}}{t}"
 
 PAT_RE = PAT_TAG_RE
 ALPHABET = set(TOKEN_ALPHABET)
 
-def _find_model_xml_name(zf: zipfile.ZipFile) -> str | None:
-    for n in zf.namelist():
-        if n.startswith("3D/") and n.lower().endswith(".model"):
-            return n
-    return None
-
 def _read_model_root(path: str) -> ET.Element | None:
     try:
         with zipfile.ZipFile(path, "r") as zf:
-            model_name = _find_model_xml_name(zf)
+            model_name = root_model_name(zf)
             if not model_name:
                 return None
             with zf.open(model_name) as stream:

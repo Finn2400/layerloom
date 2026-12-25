@@ -13,31 +13,20 @@ import xml.etree.ElementTree as ET
 from typing import List, Tuple, Optional, Iterable
 import numpy as np
 import trimesh
-try:
-    from layerloom.mesh_xml import Mesh, read_model, read_outline
-    from layerloom.normalize_3mf_import import normalize_3mf_import
-    from layerloom.transform_3mf import _parse_tf_3mf
-    from layerloom.tokens import PAT_TAG_RE
-except Exception:
-    from mesh_xml import Mesh, read_model, read_outline
-    from normalize_3mf_import import normalize_3mf_import
-    from transform_3mf import _parse_tf_3mf
-    from tokens import PAT_TAG_RE
+from layerloom.mesh_xml import Mesh, read_model, read_outline, root_model_name
+from layerloom.normalize_3mf_import import normalize_3mf_import
+from layerloom.transform_3mf import _parse_tf_3mf
+from layerloom.tokens import PAT_TAG_RE
 
 Part = Tuple[str, trimesh.Trimesh]
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 NS = {"m": CORE_NS}
-M = lambda tag: f"{{{CORE_NS}}}{tag}"
 _MESH_EXTS = {".stl", ".obj", ".ply"}
 
 # ---------------------------------------------------------------------
 # LayerLoom PAT helpers (optional use)
 # ---------------------------------------------------------------------
 PAT_TOKEN_RE = PAT_TAG_RE
-
-def strip_pat(name: str) -> str:
-    """Remove __PAT_<token>__ from a label, preserving the rest."""
-    return PAT_TOKEN_RE.sub("", name or "").strip()
 
 def extract_pat_token(name: str) -> Optional[str]:
     """Return the LayerLoom token if present, else None."""
@@ -80,12 +69,6 @@ def _read_mesh_file(path: str) -> Optional[trimesh.Trimesh]:
         return m
     return None
 
-def _find_model_xml(zf: zipfile.ZipFile) -> Optional[str]:
-    for n in zf.namelist():
-        if n.startswith("3D/") and n.lower().endswith(".model"):
-            return n
-    return None
-
 def _object_label(obj: ET.Element, fallback: str) -> str:
     label = obj.get("name") or ""
     if not label:
@@ -115,7 +98,7 @@ def _3mf_needs_bake(path: str) -> bool:
     """Return True if file has transforms or components (unbaked)."""
     try:
         with zipfile.ZipFile(path, "r") as zf:
-            name = _find_model_xml(zf)
+            name = root_model_name(zf)
             if not name:
                 return True
             with zf.open(name) as stream:
@@ -149,7 +132,7 @@ def _3mf_needs_bake(path: str) -> bool:
 def _extract_meshes_from_3mf(path: str) -> List[Part]:
     """Extract build-reachable meshes from 3MF XML, honoring build transforms."""
     with zipfile.ZipFile(path, "r") as zf:
-        model_xml = _find_model_xml(zf)
+        model_xml = root_model_name(zf)
         if not model_xml:
             raise ValueError("3D/*.model not found in 3MF")
         with zf.open(model_xml) as stream:

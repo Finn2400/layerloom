@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
 import argparse, zipfile, sys
 
-from layerloom.mesh_xml import read_outline
+from layerloom.mesh_xml import read_outline, root_model_name
 
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 NS = {"m": CORE_NS}
-M = lambda tag: f"{{{CORE_NS}}}{tag}"
 
 IDENTITY_COLMAJ_12 = [1.0,0.0,0.0, 0.0,1.0,0.0, 0.0,0.0,1.0, 0.0,0.0,0.0]
-
-def find_model_xml(zf: zipfile.ZipFile):
-    for n in zf.namelist():
-        if n.startswith("3D/") and n.lower().endswith(".model"):
-            return n
-    return None
 
 def parse_transform_attr(s: str):
     if not s:
@@ -85,7 +78,7 @@ def main():
 
     try:
         with zipfile.ZipFile(args.input, "r") as zf:
-            model_name = find_model_xml(zf)
+            model_name = root_model_name(zf)
             if not model_name:
                 print("ERROR: 3D/*.model not found in archive.", file=sys.stderr)
                 return 2

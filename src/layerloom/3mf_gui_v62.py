@@ -17,14 +17,9 @@ import os
 import sys
 from typing import Dict, List, Tuple
 
-try:
-    from layerloom.example_assets import DEFAULT_GUI_EXAMPLE, find_example_file
-    from layerloom.palette_utils import build_layer_fraction_palette, corrected_hex, get_preset_spec
-    from layerloom.tokens import ALL_TOKENS, BASE_TOKENS, token_is_valid
-except Exception:
-    from example_assets import DEFAULT_GUI_EXAMPLE, find_example_file
-    from palette_utils import build_layer_fraction_palette, corrected_hex, get_preset_spec
-    from tokens import ALL_TOKENS, BASE_TOKENS, token_is_valid
+from layerloom.example_assets import DEFAULT_GUI_EXAMPLE, find_example_file
+from layerloom.palette_utils import build_layer_fraction_palette, corrected_hex, get_preset_spec
+from layerloom.tokens import ALL_TOKENS, BASE_TOKENS, token_is_valid
 
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))

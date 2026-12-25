@@ -28,53 +28,29 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-try:
-    from layerloom.bake_in_memory_stlroundtrip import (
-        CORE_NS,
-        PROD_NS,
-        XML_NS,
-        _strip_ns,
-        _unit_to_mm,
-        mul_tf,
-        parse_tf_3mf,
-        scale_tf_translation,
-    )
-except Exception:
-    from bake_in_memory_stlroundtrip import (
-        CORE_NS,
-        PROD_NS,
-        XML_NS,
-        _strip_ns,
-        _unit_to_mm,
-        mul_tf,
-        parse_tf_3mf,
-        scale_tf_translation,
-    )
+from layerloom.bake_in_memory_stlroundtrip import (
+    CORE_NS,
+    PROD_NS,
+    XML_NS,
+    _strip_ns,
+    _unit_to_mm,
+    mul_tf,
+    parse_tf_3mf,
+    scale_tf_translation,
+)
 
 
-try:
-    from layerloom.mesh_xml import Mesh, point_entries, read_model, read_outline, triangle_entries, write_model
-except Exception:
-    from mesh_xml import Mesh, point_entries, read_model, read_outline, triangle_entries, write_model
+from layerloom.mesh_xml import Mesh, point_entries, read_model, read_outline, root_model_name, triangle_entries, write_model
 
-try:
-    from layerloom.negative_parts import (HELPER, HELPER_NOTE, NEGATIVE, PART, NegativeParts,
-                                          printable_mesh, read_part_kinds)
-except Exception:
-    from negative_parts import (HELPER, HELPER_NOTE, NEGATIVE, PART, NegativeParts,
-                                printable_mesh, read_part_kinds)
+from layerloom.negative_parts import (HELPER, HELPER_NOTE, NEGATIVE, PART, NegativeParts,
+                                      printable_mesh, read_part_kinds)
 
-try:
-    from layerloom.tokens import PAT_TAG_RE, token_is_valid
-except Exception:
-    from tokens import PAT_TAG_RE, token_is_valid
+from layerloom.tokens import PAT_TAG_RE, token_is_valid
 
 
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
-CORE_REL_TYPE = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"
 NS = {"m": CORE_NS}
 M = lambda tag: f"{{{CORE_NS}}}{tag}"
-R = lambda tag: f"{{{REL_NS}}}{tag}"
 
 ET.register_namespace("", CORE_NS)
 
@@ -152,30 +128,10 @@ def _resolve_package_target(base_member: str, target: str) -> Optional[str]:
     return resolved.lstrip("./")
 
 
-def _find_root_model_member(zf: zipfile.ZipFile) -> Optional[str]:
-    if "_rels/.rels" in zf.namelist():
-        try:
-            root = ET.fromstring(zf.read("_rels/.rels"))
-            for rel in root.findall(R("Relationship")):
-                rel_type = str(rel.get("Type") or "")
-                if rel_type == CORE_REL_TYPE or rel_type.endswith("/3dmodel"):
-                    target = _resolve_package_target("_rels/.rels", rel.get("Target") or "")
-                    if target and target in zf.namelist():
-                        return target
-        except Exception:
-            pass
-    if "3D/3dmodel.model" in zf.namelist():
-        return "3D/3dmodel.model"
-    for name in zf.namelist():
-        if name.startswith("3D/") and name.lower().endswith(".model"):
-            return name
-    return None
-
-
 def _is_layerloom_normalized(path: str) -> bool:
     try:
         with zipfile.ZipFile(path, "r") as zf:
-            member = _find_root_model_member(zf)
+            member = root_model_name(zf)
             if not member:
                 return False
             normalized = False
@@ -201,7 +157,7 @@ def _is_layerloom_normalized(path: str) -> bool:
 def _read_normalized_records(path: str) -> List[NormalizedPartRecord]:
     out: List[NormalizedPartRecord] = []
     try:
-        with zipfile.ZipFile(path, "r") as zf, zf.open(_find_root_model_member(zf) or "") as fp:
+        with zipfile.ZipFile(path, "r") as zf, zf.open(root_model_name(zf) or "") as fp:
             root, _lists = read_outline(fp, text=False)
     except Exception:
         return []
@@ -229,7 +185,7 @@ def _read_normalized_records(path: str) -> List[NormalizedPartRecord]:
 def _read_import_notes(path: str) -> List[str]:
     """The messages that were stored when this file was normalized."""
     try:
-        with zipfile.ZipFile(path, "r") as zf, zf.open(_find_root_model_member(zf) or "") as fp:
+        with zipfile.ZipFile(path, "r") as zf, zf.open(root_model_name(zf) or "") as fp:
             for event, elem in ET.iterparse(fp, events=("start", "end")):
                 tag = _strip_ns(elem.tag)
                 if tag == "resources":
@@ -672,7 +628,7 @@ def normalize_3mf_import(path: str, *, cache_dir: str | None = None) -> Normaliz
 
     warnings: List[str] = []
     with zipfile.ZipFile(source_path, "r") as zf:
-        root_member = _find_root_model_member(zf)
+        root_member = root_model_name(zf)
         if not root_member:
             raise RuntimeError("No 3D model member could be found in the 3MF package.")
         vendor_settings = _read_vendor_model_settings(zf)

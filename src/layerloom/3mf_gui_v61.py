@@ -36,17 +36,6 @@ PickedPart = _V60.PickedPart
 STREAMING_PREVIEW_MODEL_XML_MB = float(getattr(_V58, "GUI_STREAMING_MODEL_XML_MB", 128.0))
 
 
-def _model_xml_size_bytes(path: str) -> int:
-    try:
-        with zipfile.ZipFile(path, "r") as zf:
-            model_name = _V58._find_model_xml_name(zf)
-            if not model_name:
-                return 0
-            return int(zf.getinfo(model_name).file_size)
-    except Exception:
-        return 0
-
-
 def _streaming_threshold_bytes() -> float:
     return STREAMING_PREVIEW_MODEL_XML_MB * 1024.0 * 1024.0
 
@@ -89,7 +78,7 @@ class QtAssignColorsApp(_V60.QtAssignColorsApp):
         t_reload = time.perf_counter()
         previous_sel = self._current_selected_oid() or self._last_picked_oid
         self.large_model_mode, self.large_model_reason, self.large_model_info = _V58._large_3mf_reason(source_file)
-        model_bytes = int((self.large_model_info or {}).get("model_bytes") or _model_xml_size_bytes(source_file))
+        model_bytes = int(self.large_model_info.get("model_bytes") or 0)
         use_streaming_metadata = self.large_model_mode or model_bytes >= _streaming_threshold_bytes()
         self.streaming_preview_mode = bool(use_streaming_metadata)
         self.streaming_preview_reason = f"model XML {_V58._bytes_to_mb(model_bytes):.1f} MB"
@@ -97,7 +86,7 @@ class QtAssignColorsApp(_V60.QtAssignColorsApp):
         try:
             t_xml = time.perf_counter()
             with zipfile.ZipFile(source_file, "r") as zf:
-                root = _V58._read_model_root(zf, _V58._find_model_xml_name(zf))
+                root = _V58._read_model_root(zf, _V58.root_model_name(zf))
             _V58._perf_log("v61 reload xml", t_xml, extra=os.path.basename(source_file))
         except Exception as e:
             self._error("Open 3MF", str(e))
@@ -272,17 +261,6 @@ class QtAssignColorsApp(_V60.QtAssignColorsApp):
             self._apply_streaming_actor_transform()
         self._refresh_transform_readout(self._last_transform_plan)
 
-    def _apply_rotation_delta(self, delta_rotation):
-        self._rotation_preview_base_matrix = None
-        current = _V58.orthonormalize_rotation(self.pending_rotation_matrix)
-        self.pending_rotation_matrix = _V58.orthonormalize_rotation(
-            _V58.np.asarray(delta_rotation, dtype=_V58.np.float64) @ current
-        )
-        self._sync_rotation_fields_from_matrix(self.pending_rotation_matrix)
-        self._update_transform_flags()
-        self._apply_streaming_actor_transform()
-        self._refresh_transform_readout(self._last_transform_plan)
-
     def _preview_rotation_delta(self, delta_rotation, axis_name: str, angle_deg: float):
         if self._rotation_preview_base_matrix is None:
             self._rotation_preview_base_matrix = _V58.orthonormalize_rotation(self.pending_rotation_matrix)
@@ -372,35 +350,6 @@ class QtAssignColorsApp(_V60.QtAssignColorsApp):
             self._refresh_transform_readout(self._last_transform_plan)
             return
         return super()._sync_viewer_tool_mode()
-
-    def _apply_actor_transform(self, rotation):
-        if self.viewer is None or not getattr(self.viewer, "actors_by_name", None):
-            return
-        values = self._get_transform_values()
-        if values is None:
-            return
-        scale = max(float(values[3]), 1e-9)
-        rotation = _V58.orthonormalize_rotation(rotation)
-        center = self._streaming_transform_center()
-        mat = _V58.np.eye(4, dtype=_V58.np.float64)
-        rot_scale = _V58.np.eye(4, dtype=_V58.np.float64)
-        rot_scale[:3, :3] = rotation * scale
-        mat[:3, 3] = center
-        mat = mat @ rot_scale
-        mat[:3, 3] = mat[:3, 3] - rot_scale[:3, :3] @ center
-        try:
-            vtk_mat = self.viewer._vtk_matrix(mat)
-        except Exception:
-            return
-        for actor in self.viewer.actors_by_name.values():
-            try:
-                actor.SetUserMatrix(vtk_mat)
-            except Exception:
-                pass
-        try:
-            self.viewer.plotter.render()
-        except Exception:
-            pass
 
     def _apply_streaming_actor_transform(self):
         self._apply_actor_transform(self.pending_rotation_matrix)

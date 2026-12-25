@@ -40,7 +40,7 @@ def preview(tmp_path):
         window = Window()
         window.current_file = v58._stamp_ids_only(str(path), output_path=str(tmp_path / "stamped.3mf"))
         with zipfile.ZipFile(window.current_file) as package:
-            root = v58._read_model_root(package, v58._find_model_xml_name(package))
+            root = v58._read_model_root(package, v58.root_model_name(package))
         window.oid_to_name = v58._oid_to_name_map(root)
         window._names_in_build_order = [name for oid, name in window.oid_to_name.items() if oid in v58._mesh_oid_set(root)]
         window._export_ply_cache()

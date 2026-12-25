@@ -5,15 +5,15 @@ development but are not part of the current public-facing LayerLoom workflow.
 
 Current GUI/runtime entrypoints remain in the package root:
 
-- `3mf_gui_v61.py`
-- `3mf_gui_v60.py` (base interaction layer used by v61)
-- `3mf_gui_v58.py` (base UI layer used by v60)
 - `gui_app.py`
+- `3mf_gui_v65.py` (the window that `gui_app.py` opens)
+- `3mf_gui_v62.py`, `3mf_gui_v61.py`, `3mf_gui_v60.py` and `3mf_gui_v58.py` (each version builds on the next one)
 
 Archived areas:
 
 - `gui_versions/`: older GUI entrypoints no longer used by the package scripts.
-- `replaced_modules/`: superseded backups and experimental module variants.
+- `replaced_modules/`: superseded backups and experimental module variants, and the first
+  command-line programs (`app.py`, `bake_in_memory.py`, `assemble_by_color.py`), which `weave.py` replaced.
 - `cube_tools/`: earlier cube-generation utilities retained for reference.
 - `scratch_geometry/`: local generated geometry, old cube tests, and large STL/3MF assets.
 - `generated_outputs/`: local benchmark and plotting outputs.

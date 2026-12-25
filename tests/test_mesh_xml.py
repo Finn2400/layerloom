@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 
 from layerloom import mesh_xml
-from layerloom.mesh_xml import (ABSENT, CORE, count_entries, point_entries, read_model, read_outline, triangle_entries,
-                                write_model)
+from layerloom.mesh_xml import (ABSENT, CORE, count_entries, point_entries, read_model, read_outline, root_model_name,
+                                triangle_entries, write_model)
 
 SLIC3R = "http://schemas.slic3r.org/3mf/2017/06"
 POINTS = ['<vertex x="0" y="-1.5" z="2e-3"/>', '<vertex x="1E5" y="+3." z=".5"/>',
@@ -244,3 +244,31 @@ def test_an_outline_of_a_file_that_ends_early_is_refused():
     for end in range(0, len(content), 13):
         with pytest.raises(ET.ParseError):
             read_outline(io.BytesIO(content[:end]), block=50)
+
+
+LINKS = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+         '<Relationship Id="t" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"'
+         ' Target="/Metadata/plate_1.png"/><Relationship Id="m" Target="{}"'
+         ' Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')
+MAIN, PART = "3D/3dmodel.model", "3D/Objects/object_1.model"
+
+
+@pytest.mark.parametrize("names, links, expected", [
+    ([PART, MAIN], LINKS.format("/" + MAIN), MAIN),  # LayerLoom's painted exports store the parts first.
+    ([PART, MAIN], None, MAIN),
+    ([MAIN, "3D/other.model"], LINKS.format("/3D/other.model"), "3D/other.model"),
+    ([MAIN, "Models/a.model"], LINKS.format("Models/a.model"), "Models/a.model"),
+    ([PART, MAIN], LINKS.format("/3D/missing.model"), MAIN),
+    ([PART, MAIN], "<Relationships", MAIN),
+    (["3D/a.MODEL", "3D/b.model"], None, "3D/a.MODEL"),
+    (["readme.txt"], None, None),
+])
+def test_the_main_model_is_the_one_that_the_package_names(names, links, expected):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as package:
+        for name in names:
+            package.writestr(name, "")
+        if links is not None:
+            package.writestr("_rels/.rels", links)
+    with zipfile.ZipFile(stream) as package:
+        assert root_model_name(package) == expected

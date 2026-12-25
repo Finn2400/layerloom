@@ -21,14 +21,13 @@ from layerloom.calibrated_palette import (
     normalize_hex,
     palette_uses_calibrated_lab,
 )
-from layerloom.mesh_xml import read_outline
+from layerloom.mesh_xml import read_outline, root_model_name
 from layerloom.tokens import COLOR_OBJECT_LABELS, PAT_TAG_RE, TOKEN_HEX
 from layerloom.transform_3mf import write_transformed_3mf
 
 
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 NS = {"m": CORE_NS}
-M = lambda tag: f"{{{CORE_NS}}}{tag}"
 
 PALETTES_DIR = Path(__file__).resolve().with_name("palettes")
 PALETTE_FILES = {
@@ -174,15 +173,6 @@ def nearest_palette_entry(entries: list[dict[str, Any]], source_hex: str) -> Opt
     return best
 
 
-def _find_model_xml_name(zf: zipfile.ZipFile) -> Optional[str]:
-    if "3D/3dmodel.model" in zf.namelist():
-        return "3D/3dmodel.model"
-    for name in zf.namelist():
-        if name.startswith("3D/") and name.lower().endswith(".model"):
-            return name
-    return None
-
-
 def _metadata_key(name: Optional[str]) -> str:
     s = str(name or "").strip()
     return s.split(":")[-1] if s else ""
@@ -260,7 +250,7 @@ def _grouped_color_assignment(name: Optional[str]) -> Optional[dict[str, str]]:
 
 def collect_source_metadata(input_3mf: str) -> dict[str, dict[str, str]]:
     with zipfile.ZipFile(input_3mf, "r") as zf:
-        model_name = _find_model_xml_name(zf)
+        model_name = root_model_name(zf)
         if not model_name:
             raise RuntimeError("No 3D/*.model found in 3MF.")
         with zf.open(model_name) as stream:

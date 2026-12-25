@@ -22,14 +22,10 @@ Dependencies: trimesh, numpy, re, os
 from __future__ import annotations
 from typing import Dict, List, Tuple
 import os
-import re
 import numpy as np
 import trimesh
 
-try:
-    from layerloom.tokens import ALL_TOKENS, COLOR_OBJECT_LABELS, PAT_TAG_RE
-except Exception:
-    from tokens import ALL_TOKENS, COLOR_OBJECT_LABELS, PAT_TAG_RE
+from layerloom.tokens import ALL_TOKENS, COLOR_OBJECT_LABELS, PAT_TAG_RE
 
 Part = Tuple[str, trimesh.Trimesh]
 
@@ -111,7 +107,7 @@ def group_by_color(parts: List[Part], merge: bool = True, verbose: bool = True) 
     Parameters
     ----------
     parts : list[(label, mesh)]
-        Band-sliced parts produced by assemble_by_color.
+        Band-sliced parts produced by weave.
     merge : bool
         If True, concatenate all meshes of each color into one.
     verbose : bool

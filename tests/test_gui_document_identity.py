@@ -28,7 +28,8 @@ def document_window(tmp_path):
         _stamp_ids_only = base.QtAssignColorsApp._stamp_ids_only
         _on_save = base.QtAssignColorsApp._on_save
         _on_weave = base.QtAssignColorsApp._on_weave
-        _materialize_current_model = base.QtAssignColorsApp._materialize_current_model
+        _materialize_current_model = gui.QtAssignColorsApp._materialize_current_model
+        _preview_temp_path = base.QtAssignColorsApp._preview_temp_path
         _build_name_updates = base.QtAssignColorsApp._build_name_updates
         _build_assignment_metadata_updates = base.QtAssignColorsApp._build_assignment_metadata_updates
         _apply_source_metadata_assignments = base.QtAssignColorsApp._apply_source_metadata_assignments
@@ -45,6 +46,7 @@ def document_window(tmp_path):
             self.model_objects = []
             self.assignments = {}
             self.pending_rotation_matrix = np.eye(3)
+            self.pending_target_center_xy = None
             self.large_model_mode = False
             self.current_palette_name = "Normal"
             self.current_palette = [gui._V62._entry_for_token(token) for token in ("c", "m", "y")]
@@ -58,7 +60,7 @@ def document_window(tmp_path):
             # The model loader's data-only portion: no Qt/VTK allocation.
             self.base_file = self.current_file = path
             with zipfile.ZipFile(path) as archive:
-                root = base._read_model_root(archive, base._find_model_xml_name(archive))
+                root = base._read_model_root(archive, base.root_model_name(archive))
             self.oid_to_name = base._oid_to_name_map(root)
             real_oids = base._mesh_oid_set(root)
             self.model_objects = [(oid, name) for oid, name in self.oid_to_name.items() if oid in real_oids]
@@ -172,7 +174,7 @@ def test_legacy_mixed_metadata_recovers_saved_recipe_and_next_save_updates_both(
     source = Path(__file__).resolve().parents[1] / "examples" / "tutorial_cmy_cubes.3mf"
     normalized = normalize_3mf_import(str(source), cache_dir=str(tmp_path)).normalized_path
     with zipfile.ZipFile(normalized) as archive:
-        model_name = base._find_model_xml_name(archive)
+        model_name = base.root_model_name(archive)
         root = base._read_model_root(archive, model_name)
         entries = {name: archive.read(name) for name in archive.namelist() if name != model_name}
     obj = base._all_model_objects(root)[0]

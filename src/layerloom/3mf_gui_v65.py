@@ -17,10 +17,7 @@ from typing import Dict, Optional
 
 from layerloom.paint_main_ui import PaintWorkspaceHostMixin
 
-try:
-    from layerloom.transform_3mf import Bounds3D
-except ImportError:
-    from transform_3mf import Bounds3D
+from layerloom.transform_3mf import Bounds3D
 
 try:
     import resource

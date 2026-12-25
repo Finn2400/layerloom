@@ -20,10 +20,7 @@ import sys
 import time
 from typing import Optional
 
-try:
-    from layerloom.normalize_3mf_import import normalize_3mf_import
-except Exception:
-    from normalize_3mf_import import normalize_3mf_import
+from layerloom.normalize_3mf_import import normalize_3mf_import
 
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))

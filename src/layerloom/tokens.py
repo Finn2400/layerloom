@@ -1,7 +1,7 @@
 """Shared LayerLoom weave-token definitions."""
 
 from __future__ import annotations
-from typing import Iterable, List
+from typing import Iterable
 import re
 
 # Core token order.  ``n`` is neutral gray so ``g`` can remain green.
@@ -10,7 +10,6 @@ CMYKW_TOKENS = ("c", "m", "y", "k", "w")
 EXPANDED_TOKENS = ("n", "o", "v", "g")
 ALL_TOKENS = CMYKW_TOKENS + EXPANDED_TOKENS
 TOKEN_ALPHABET = "".join(ALL_TOKENS)
-CMYKW_ALPHABET = "".join(CMYKW_TOKENS)
 
 TOKEN_DISPLAY_NAMES = {
     "c": "cyan",
@@ -41,11 +40,9 @@ COLOR_OBJECT_LABELS = {
 }
 
 PAT_TAG_RE = re.compile(rf"__PAT_([{TOKEN_ALPHABET}]+)__", re.IGNORECASE)
-NO_WEAVE_TAG = "__NOWEAVE__"
 NO_WEAVE_TAG_RE = re.compile(r"__NOWEAVE__", re.IGNORECASE)
 
 _ALLOWED = set(ALL_TOKENS)
-_SEP_PATTERN = re.compile(r"[ ,._-]+")
 
 
 def valid_token_set(alphabet: str | Iterable[str] | None = None) -> set[str]:
@@ -70,46 +67,3 @@ def sanitize_token_run(
     allowed = valid_token_set(alphabet)
     cleaned = "".join(ch for ch in str(token or "").lower() if ch in allowed)
     return cleaned or default
-
-def split_tokens(name: str | None, *, strict: bool = False) -> List[str]:
-    """
-    Extract a sequence of tokens from a part name.
-
-    - Allowed tokens: c, m, y, k, w, n, o, v, g (case-insensitive).
-    - Separators (space, comma, dot, underscore, dash) are ignored.
-    - If strict=False (default), non-allowed letters are ignored.
-      If strict=True, any non-allowed alphabetic character raises ValueError.
-
-    Examples:
-      'cmc'       -> ['c','m','c']
-      'C-M-Y'     -> ['c','m','y']
-      'C+K'       -> ['c','k']      (lenient: '+' ignored)
-      'W_cmy'     -> ['w','c','m','y']
-      'O-V-G'     -> ['o','v','g']
-      'part_001'  -> []            (lenient; no error)
-      'c1m'       -> ['c','m'] (lenient) / ValueError (strict)
-    """
-    if name is None:
-        return []
-
-    s = name.strip().lower()
-    if not s:
-        return []
-
-    pieces = [p for p in _SEP_PATTERN.split(s) if p != ""] if _SEP_PATTERN.search(s) else [s]
-
-    out: List[str] = []
-    for piece in pieces:
-        for ch in piece:
-            if ch.isalpha():
-                if ch in _ALLOWED:
-                    out.append(ch)
-                else:
-                    if strict:
-                        raise ValueError(f"unknown token '{ch}' in name '{name}'")
-                    # lenient: ignore
-            else:
-                if strict:
-                    raise ValueError(f"invalid character '{ch}' in name '{name}'")
-                # lenient: ignore
-    return out

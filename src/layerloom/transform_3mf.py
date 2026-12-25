@@ -10,10 +10,7 @@ from typing import Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 
-try:
-    from layerloom.mesh_xml import Mesh, read_model, read_outline, write_model
-except Exception:
-    from mesh_xml import Mesh, read_model, read_outline, write_model
+from layerloom.mesh_xml import Mesh, read_model, read_outline, root_model_name, write_model
 
 
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
@@ -57,13 +54,6 @@ class _ObjectInfo:
 
 
 IDENTITY_12 = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
-
-
-def _find_model_xml_name(zf: zipfile.ZipFile) -> Optional[str]:
-    for name in zf.namelist():
-        if name.startswith("3D/") and name.lower().endswith(".model"):
-            return name
-    return None
 
 
 def _xml_bytes(root: ET.Element) -> bytes:
@@ -268,7 +258,7 @@ def _parse_build_items(root: ET.Element) -> List[Tuple[str, np.ndarray]]:
 
 def _read_objects(path: str) -> Tuple[Dict[str, _ObjectInfo], List[Tuple[str, np.ndarray]]]:
     with zipfile.ZipFile(path, "r") as zf:
-        model_name = _find_model_xml_name(zf)
+        model_name = root_model_name(zf)
         if not model_name:
             raise RuntimeError("No 3D/*.model found in 3MF.")
         with zf.open(model_name) as stream:
@@ -566,7 +556,7 @@ def write_transformed_3mf(
     models: Dict[str, _ModelFile] = {}
     others: Dict[str, bytes] = {}
     with zipfile.ZipFile(input_3mf, "r") as zin:
-        model_name = _find_model_xml_name(zin)
+        model_name = root_model_name(zin)
         if not model_name:
             raise RuntimeError("No 3D/*.model found in 3MF.")
         for name in zin.namelist():

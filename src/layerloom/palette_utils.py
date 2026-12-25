@@ -76,7 +76,7 @@ def load_registry(path="layer_perm_registry.json"):
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"Registry file not found: {path}")
-    with open(path, "r") as f:
+    with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     return data["registry"]
 
@@ -106,36 +106,9 @@ def resolve_preset_parameters(
         "name": spec["name"],
     }
 
-def get_palette(registry, height, max_run):
-    """Return list of color entries for a given (height, max_run)."""
-    return registry[str(height)][str(max_run)]["colors"]
-
 # ──────────────────────────────
 # Lookup helpers
 # ──────────────────────────────
-def index_palette(palette):
-    """Return fast lookup dicts (by id, hex, token)."""
-    id_map = {c["id"]: c for c in palette}
-    hex_map = {c["hex"].lower(): c for c in palette}
-    token_map = {c["token"]: c for c in palette}
-    return id_map, hex_map, token_map
-
-def get_by_id(palette, idx):
-    """Return color entry by numeric ID."""
-    id_map, _, _ = index_palette(palette)
-    return id_map.get(idx)
-
-def get_by_hex(palette, hex_code):
-    """Return color entry by hex code (case-insensitive)."""
-    _, hex_map, _ = index_palette(palette)
-    return hex_map.get(hex_code.lower())
-
-def get_by_token(palette, token):
-    """Return color entry by CMY token string (e.g. 'CMYMY')."""
-    _, _, token_map = index_palette(palette)
-    return token_map.get(token)
-
-
 def token_is_supported(token: str, alphabet: str | None = None) -> bool:
     return token_is_valid(token, alphabet or "".join(ALL_TOKENS))
 
@@ -246,29 +219,6 @@ def build_layer_fraction_palette(
 # ──────────────────────────────
 # Conversion utilities
 # ──────────────────────────────
-def to_cmy_array(palette):
-    """
-    Convert list of color entries into an Nx3 NumPy array
-    of CMY fractions (if NumPy is available).
-    """
-    if np is None:
-        raise ImportError("NumPy not installed; required for array conversion.")
-    return np.array([
-        [c["fractions"]["C"], c["fractions"]["M"], c["fractions"]["Y"]]
-        for c in palette
-    ])
-
-def to_rgb_array(palette):
-    """Convert list of color entries into Nx3 NumPy array of RGB values."""
-    if np is None:
-        raise ImportError("NumPy not installed; required for array conversion.")
-    return np.array([c["rgb"] for c in palette])
-
 # ──────────────────────────────
 # Example helper: print summary
 # ──────────────────────────────
-def summarize_palette(palette, limit=10):
-    """Print first few colors from a palette."""
-    print(f"[Palette summary] Total colors: {len(palette)}")
-    for c in palette[:limit]:
-        print(f"  {c['id']:>3}: {c['hex']}  {c['token']}  distinct={c['distinct_colors']}")

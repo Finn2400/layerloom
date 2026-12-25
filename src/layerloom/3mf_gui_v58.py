@@ -16,84 +16,44 @@ from typing import Any, Dict, List, Tuple, Optional
 import tempfile, subprocess
 import shutil
 
-try:
-    from layerloom.runtime import log_worker_result, repair_available, worker_command, worker_process_options, worker_failure_message
-except ImportError:
-    from runtime import log_worker_result, repair_available, worker_command, worker_process_options, worker_failure_message
-try:
-    from layerloom.publish import atomic_output, new_name_note
-    from layerloom.mesh_xml import read_outline, write_model
-    from layerloom.repair import count_3mf_mesh_geometry, repair_rejection_reason
-except ImportError:
-    from publish import atomic_output, new_name_note
-    from mesh_xml import read_outline, write_model
-    from repair import count_3mf_mesh_geometry, repair_rejection_reason
+from layerloom.runtime import log_worker_result, repair_available, worker_command, worker_process_options, worker_failure_message
+from layerloom.publish import atomic_output, new_name_note
+from layerloom.mesh_xml import read_outline, root_model_name, write_model
+from layerloom.repair import count_3mf_mesh_geometry, repair_rejection_reason
 
 try:
     import resource
 except Exception:
     resource = None
 
-try:
-    from layerloom.transform_3mf import (
-        compute_transform_plan,
-        write_transformed_3mf,
-        TransformPlan,
-        rotation_matrix_xyz,
-        rotation_matrix_to_euler_xyz,
-        orthonormalize_rotation,
-        axis_angle_rotation,
-        align_vectors_rotation,
-        embed_rotation_matrix,
-        placed_meshes,
-    )
-except Exception:
-    from transform_3mf import (
-        compute_transform_plan,
-        write_transformed_3mf,
-        TransformPlan,
-        rotation_matrix_xyz,
-        rotation_matrix_to_euler_xyz,
-        orthonormalize_rotation,
-        axis_angle_rotation,
-        align_vectors_rotation,
-        embed_rotation_matrix,
-        placed_meshes,
-    )
+from layerloom.transform_3mf import (
+    compute_transform_plan,  # noqa: F401 (the later window versions use it from here)
+    write_transformed_3mf,
+    TransformPlan,
+    rotation_matrix_xyz,  # noqa: F401 (the later window versions use it from here)
+    rotation_matrix_to_euler_xyz,
+    orthonormalize_rotation,
+    axis_angle_rotation,
+    align_vectors_rotation,
+    embed_rotation_matrix,
+    placed_meshes,
+)
 
-try:
-    from layerloom.tokens import (
-        COLOR_OBJECT_LABELS,
-        PAT_TAG_RE,
-        TOKEN_ALPHABET,
-        TOKEN_DISPLAY_NAMES,
-        TOKEN_HEX,
-        token_is_valid,
-    )
-except Exception:
-    from tokens import (
-        COLOR_OBJECT_LABELS,
-        PAT_TAG_RE,
-        TOKEN_ALPHABET,
-        TOKEN_DISPLAY_NAMES,
-        TOKEN_HEX,
-        token_is_valid,
-    )
+from layerloom.tokens import (
+    COLOR_OBJECT_LABELS,
+    PAT_TAG_RE,
+    TOKEN_ALPHABET,
+    TOKEN_DISPLAY_NAMES,
+    TOKEN_HEX,
+    token_is_valid,
+)
 
-try:
-    from layerloom.calibrated_palette import (
-        CALIBRATED_CMY_NORMAL_FILENAME,
-        CALIBRATED_CMY_NORMAL_NAME,
-        nearest_calibrated_palette_entry,
-        palette_uses_calibrated_lab,
-    )
-except Exception:
-    from calibrated_palette import (
-        CALIBRATED_CMY_NORMAL_FILENAME,
-        CALIBRATED_CMY_NORMAL_NAME,
-        nearest_calibrated_palette_entry,
-        palette_uses_calibrated_lab,
-    )
+from layerloom.calibrated_palette import (
+    CALIBRATED_CMY_NORMAL_FILENAME,
+    CALIBRATED_CMY_NORMAL_NAME,
+    nearest_calibrated_palette_entry,
+    palette_uses_calibrated_lab,
+)
 
 # ─────────────────────────────────────────────────────────────────────
 # Logging
@@ -207,24 +167,13 @@ def _strip_ns(tag: str) -> str:
 
 
 def _3mf_size_info(path: str) -> Dict[str, Optional[float]]:
-    info: Dict[str, Optional[float]] = {
-        "package_bytes": None,
-        "model_bytes": None,
-        "model_compressed_bytes": None,
-        "model_name": None,
-    }
+    """Size of the package, and of all its models once unpacked."""
+    info: Dict[str, Optional[float]] = {"package_bytes": None, "model_bytes": None}
     try:
         info["package_bytes"] = os.path.getsize(path)
-    except Exception:
-        pass
-    try:
         with zipfile.ZipFile(path, "r") as zf:
-            model_name = _find_model_xml_name(zf)
-            info["model_name"] = model_name
-            if model_name:
-                zi = zf.getinfo(model_name)
-                info["model_bytes"] = zi.file_size
-                info["model_compressed_bytes"] = zi.compress_size
+            info["model_bytes"] = sum(entry.file_size for entry in zf.infolist()
+                                      if entry.filename.lower().endswith(".model"))
     except Exception:
         pass
     return info
@@ -245,12 +194,6 @@ def _large_3mf_reason(path: str) -> Tuple[bool, str, Dict[str, Optional[float]]]
 # ─────────────────────────────────────────────────────────────────────
 # XML helpers
 # ─────────────────────────────────────────────────────────────────────
-def _find_model_xml_name(zf: zipfile.ZipFile) -> Optional[str]:
-    for n in zf.namelist():
-        if n.startswith("3D/") and n.lower().endswith(".model"):
-            return n
-    return None
-
 def _read_model_root(zf: zipfile.ZipFile, model_name: str) -> ET.Element:
     """The model's tree for names, notes and placement; its point and triangle lists are empty."""
     with zf.open(model_name) as stream:
@@ -601,7 +544,7 @@ def _stamp_ids_only(input_3mf: str, *, directory: Optional[str] = None, output_p
     tmp_out = output_path or os.path.join(directory or tempfile.gettempdir(), f"preview_id_{os.path.basename(input_3mf)}")
     try:
         with zipfile.ZipFile(input_3mf, "r") as zin:
-            model_name = _find_model_xml_name(zin)
+            model_name = root_model_name(zin)
             if not model_name:
                 return input_3mf
             with zin.open(model_name) as stream:
@@ -708,65 +651,6 @@ class PVWindow:
         self.point_label_actor = None
         self.surface_highlight_actor = None
         self._surface_place_cache.clear()
-
-    def _ensure_plotter(self):
-        if self.plotter is not None:
-            try:
-                self.plotter.app_window.show()
-                self.plotter.app_window.raise_()
-                self.plotter.app_window.activateWindow()
-            except Exception:
-                pass
-            return self.plotter
-        _log("INFO", "[viewer] creating BackgroundPlotter")
-        p = self.plotter = BackgroundPlotter(title="LayerLoom — Viewer", window_size=(600, 600))
-        try:
-            self.plotter.app_window.show()
-            self.plotter.app_window.raise_()
-            self.plotter.app_window.activateWindow()
-            self.plotter.app_window.move(860, 0)
-        except Exception:
-            pass
-
-        p.set_background("white")
-        p.enable_anti_aliasing()
-        try:
-            p.show_axes()
-        except Exception as e:
-            _log("WARN", f"[viewer] axes overlay unavailable: {e}")
-        try:
-            plate = pv.Plane(
-                center=(PLATE_WIDTH_MM * 0.5, PLATE_DEPTH_MM * 0.5, 0.0),
-                direction=(0.0, 0.0, 1.0),
-                i_size=PLATE_WIDTH_MM,
-                j_size=PLATE_DEPTH_MM,
-                i_resolution=8,
-                j_resolution=8,
-            )
-            p.add_mesh(
-                plate,
-                name="__build_plate__",
-                color="#f3f3f3",
-                opacity=0.28,
-                show_edges=True,
-                edge_color="#b8b8b8",
-                lighting=False,
-                pickable=False,
-                reset_camera=False,
-            )
-        except Exception as e:
-            _log("WARN", f"[viewer] build plate overlay unavailable: {e}")
-        return p
-
-    def close(self):
-        self._teardown_scene()
-        if self.plotter:
-            try:
-                self.plotter.close()
-            except Exception:
-                pass
-        self.plotter = None
-        gc.collect()
 
     def build_scene(
         self,
@@ -956,7 +840,7 @@ class PVWindow:
         if not self.plotter:
             return
         try:
-            getattr(type(self.plotter), "disable_picking")(self.plotter)
+            type(self.plotter).disable_picking(self.plotter)
         except Exception:
             pass
         for key in ("_picking_text", "_point_picking_text", "_picking_message", "_surf_picking_message"):
@@ -997,7 +881,7 @@ class PVWindow:
                     break
 
         try:
-            getattr(type(self.plotter), "enable_mesh_picking")(
+            type(self.plotter).enable_mesh_picking(
                 self.plotter,
                 callback=_picked,
                 left_clicking=True,
@@ -1615,7 +1499,7 @@ def _load_palette_file(path, limit_two=False):
         {"token": "w", "hex": "#FFFFFF"},
     ]
     try:
-        with open(path, "r") as f:
+        with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
     except Exception as e:
         _log("ERROR", "Palette read failed:", e)
@@ -2678,21 +2562,6 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
     def _required_letters(self) -> set:
         return {letter for letter, btn in self.req_buttons.items() if btn.isChecked()}
 
-    def _load_palette(self, name: str):
-        path = PALETTE_FILES.get(name) or "dummy"
-        entries = _load_palette_file(path, limit_two=self.limit_two_checkbox.isChecked())
-        entries = _filter_by_bw_visibility(
-            entries,
-            add_k=self.add_black_checkbox.isChecked(),
-            add_w=self.add_white_checkbox.isChecked(),
-        )
-        entries = self._filter_by_required_letters(entries, self._required_letters())
-        self.current_palette_name = name
-        self.current_palette = entries
-        self._render_palette_grid()
-        self._refresh_assignment_hexes_from_current_palette()
-        self._refresh_status_summary()
-
     def _render_palette_grid(self):
         while self.palette_grid.count():
             item = self.palette_grid.takeAt(0)
@@ -2724,22 +2593,6 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
     # ---------- backend logic ----------
     def _nearest_palette_entry(self, source_hex: str) -> Optional[Dict[str, str]]:
         return _nearest_palette_entry_for_source(self.current_palette, source_hex)
-
-    def _exact_palette_entry_for_token(self, token: str) -> Optional[Dict[str, str]]:
-        tok = str(token or "").strip().lower()
-        if not tok:
-            return None
-        path = PALETTE_FILES.get(self.current_palette_name)
-        if not path:
-            return None
-        try:
-            all_entries = _load_palette_file(path, limit_two=False)
-        except Exception:
-            return None
-        for entry in all_entries:
-            if str(entry.get("token", "")).strip().lower() == tok:
-                return entry
-        return None
 
     def _item_for_oid(self, oid: str):
         for i in range(self.parts_table.topLevelItemCount()):
@@ -2976,16 +2829,6 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         self.place_tool_btn.setEnabled(place_enabled)
         self.cancel_tool_btn.setEnabled(self.viewer_tool_mode != "normal")
 
-    def _on_transform_value_change(self, *_args):
-        if self._setting_transform_widgets:
-            return
-        values = self._get_transform_values()
-        if values is not None:
-            self.pending_rotation_matrix = rotation_matrix_xyz(values[0], values[1], values[2])
-        self._update_transform_flags()
-        self._refresh_layer_height_preview()
-        self._refresh_transform_readout()
-
     def _preview_temp_path(self, suffix: str) -> str:
         base = os.path.splitext(os.path.basename(self.base_file or self.current_file or "model"))[0]
         base = re.sub(r"[^A-Za-z0-9._-]+", "_", base) or "model"
@@ -3029,40 +2872,6 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
                 _log("WARN", f"[preview] viewer teardown failed before rebuild: {e}")
         self._clear_ply_cache()
         gc.collect()
-
-    def _materialize_current_model(self, output_path: str, *, include_assignments: bool) -> TransformPlan:
-        if not self.base_file:
-            raise RuntimeError("Open a .3mf first.")
-        scale = self._current_scale_value(raise_on_error=True)
-        t_plan = time.perf_counter()
-        plan = compute_transform_plan(
-            self.base_file,
-            scale=scale,
-            orientation_matrix=self.pending_rotation_matrix,
-            plate_width=PLATE_WIDTH_MM,
-            plate_depth=PLATE_DEPTH_MM,
-            center_xy=False,
-        )
-        _perf_log("transform plan", t_plan, extra=f"include_assignments={include_assignments}")
-        t_write = time.perf_counter()
-        write_transformed_3mf(
-            self.base_file,
-            output_path,
-            plan.global_matrix,
-            name_updates=self._build_name_updates() if include_assignments else None,
-            metadata_updates=self._build_assignment_metadata_updates() if include_assignments else None,
-        )
-        _perf_log("transform write", t_write, extra=os.path.basename(output_path))
-        return plan
-
-    def _apply_rotation_delta(self, delta_rotation: np.ndarray):
-        current = orthonormalize_rotation(self.pending_rotation_matrix)
-        new_rotation = orthonormalize_rotation(np.asarray(delta_rotation, dtype=np.float64) @ current)
-        self.pending_rotation_matrix = new_rotation
-        self._sync_rotation_fields_from_matrix(new_rotation)
-        self._update_transform_flags()
-        self._refresh_transform_readout()
-        self._apply_transform_preview(quiet=False)
 
     def _on_surface_rotation(self, delta_rotation: np.ndarray):
         self._set_viewer_tool_mode("normal")
@@ -3186,19 +2995,6 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
     def _stamp_for_preview(self, path: str, *, output_path: Optional[str] = None) -> str:
         return _stamp_ids_only(path, output_path=output_path)
 
-    def _on_open(self):
-        path, _ = file_dialogs.get_open_file_name(self, "Open 3MF", "", "3MF Files (*.3mf)")
-        if not path:
-            return
-        self._pending_source_hex_by_name = {}
-        stamped = self._stamp_ids_only(path)
-        self._load_canonical_model(stamped)
-        self.source_file_path = path
-        self.document_path = path
-        _log("INFO", f"Opened: {path}")
-        if stamped != path:
-            _log("INFO", f"Previewing ID-stamped temp copy: {stamped}")
-
     def _run_external_tool(self, label: str, cmd: List[str]) -> subprocess.CompletedProcess:
         _log("INFO", f"[{label}] running: {' '.join(cmd)}")
         t0 = time.perf_counter()
@@ -3257,29 +3053,6 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             _log("INFO", "Imported without optional mesh repair.")
         _perf_log("glb import pipeline", t0, extra=os.path.basename(import_3mf))
         return import_3mf, manifest_map, repair_warning, color_levels
-
-    def _on_open_glb(self):
-        path, _ = file_dialogs.get_open_file_name(self, "Open GLB/GLTF", "", "GLB/GLTF Files (*.glb *.gltf)")
-        if not path:
-            return
-        try:
-            import_3mf, manifest_map, repair_warning, color_levels = self._run_glb_import_pipeline(path)
-        except Exception as e:
-            self._error("Open GLB", f"Failed to import GLB:\n{e}")
-            return
-        self._pending_source_hex_by_name = manifest_map
-        stamped = self._stamp_ids_only(import_3mf)
-        self._load_canonical_model(stamped)
-        self.source_file_path = path
-        self.document_path = path
-        _log("INFO", f"Opened GLB: {path}")
-        _log("INFO", f"GLB import produced 3MF: {import_3mf} (target_colors={self.glb_colors_spin.value()}, color_levels={color_levels})")
-        if repair_warning:
-            _log("WARN", f"[glb-import] {repair_warning}")
-            if not self.large_model_mode:
-                self.status_bar.showMessage("GLB imported; repair warning logged.", 5000)
-        elif not self.large_model_mode:
-            self.status_bar.showMessage(f"GLB imported and auto-matched using palette '{self.current_palette_name}'.", 5000)
 
     def _clear_ply_cache(self):
         try:
@@ -3429,7 +3202,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         try:
             _log("INFO", title)
             with zipfile.ZipFile(path, "r") as zf:
-                m = _find_model_xml_name(zf)
+                m = root_model_name(zf)
                 root = _read_model_root(zf, m)
             objects = _all_model_objects(root)
             for obj in objects[:25]:
@@ -3604,27 +3377,6 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
 
         self._schedule_selection_restore(name, 250, restore)
 
-    def _build_or_rebuild_viewer(self):
-        self._cancel_selection_flashes()
-        def _picked(name):
-            self._handle_viewer_pick_event(str(name))
-        try:
-            self._last_picked_oid = None
-            self.viewer.build_scene(self.current_file, self._names_in_build_order, on_pick=_picked)
-            self._sync_viewer_tool_mode()
-            self._set_viewer_hint(None)
-        except Exception as e:
-            self._error("Preview", str(e))
-
-    def _handle_viewer_pick_event(self, name: str):
-        _log("DEBUG", f"3D Pick Event: PyVista actor name='{name}'")
-        oid = _oid_from_labeled_name(name) or self.name_to_oid.get(name)
-        if oid:
-            self._last_picked_oid = oid
-            self._select_part_by_oid(oid, flash=True, origin="table")
-        else:
-            _log("WARN", f"3D Pick -> FAILED to map '{name}' to an OID.")
-
     def _current_selected_oid(self) -> Optional[str]:
         item = self.parts_table.currentItem()
         if not item:
@@ -3647,19 +3399,6 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             raw_name = self.oid_to_name.get(oid)
             if raw_name:
                 self._flash_actor_by_name(raw_name, oid)
-
-    def _on_parts_selection_changed(self):
-        oid = self._current_selected_oid()
-        if not oid:
-            self._update_selected_part_summary(None)
-            return
-        self._last_picked_oid = oid
-        self._update_selected_part_summary(oid)
-        if self._selection_origin == "viewer":
-            return
-        raw_name = self.oid_to_name.get(oid)
-        if raw_name and self.viewer:
-            self._flash_actor_by_name(raw_name, oid)
 
     def _update_selected_part_summary(self, oid: Optional[str]):
         if not oid or oid not in self.oid_to_name:

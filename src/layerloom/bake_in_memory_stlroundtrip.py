@@ -24,7 +24,6 @@ Notes / limitations:
 
 import argparse, os, tempfile, shutil, zipfile, math, struct, mmap, sys, time
 import xml.etree.ElementTree as ET
-from array import array
 from typing import List, Dict, Optional, Tuple, Iterable
 from xml.sax.saxutils import escape, quoteattr
 
@@ -38,7 +37,6 @@ XML_NS  = "http://www.w3.org/XML/1998/namespace"
 PROD_NS = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
 
 NS = {"m": CORE_NS}
-M  = lambda tag: f"{{{CORE_NS}}}{tag}"
 
 IDENTITY_12 = [1,0,0, 0,1,0, 0,0,1, 0,0,0]
 
@@ -133,14 +131,6 @@ def apply_tf_to_point(tf12: List[float], x: float, y: float, z: float) -> Tuple[
         M4[1][0]*x + M4[1][1]*y + M4[1][2]*z + M4[1][3],
         M4[2][0]*x + M4[2][1]*y + M4[2][2]*z + M4[2][3],
     )
-
-def parse_prusa_matrix_to_12(s: str) -> List[float]:
-    vals = [float(v) for v in s.replace(",", " ").split()]
-    if len(vals) == 16:
-        m00,m01,m02,m03,m10,m11,m12,m13,m20,m21,m22,m23,*_ = vals
-        return [m00,m10,m20, m01,m11,m21, m02,m12,m22, m03,m13,m23]
-    return vals if len(vals) == 12 else IDENTITY_12[:]
-
 
 # -----------------------------------------------------------------------------
 # STL writing
@@ -386,34 +376,6 @@ def gather_leaves_mm_from_meta(
 # -----------------------------------------------------------------------------
 # Prusa sidecar (small; OK to parse normally)
 # -----------------------------------------------------------------------------
-def read_prusa_sidecar(zf: zipfile.ZipFile):
-    names = [
-        n for n in zf.namelist()
-        if ("Slic3r_PE_model.config" in n or "PrusaSlicer_model.config" in n or "OrcaSlicer_model.config" in n)
-    ]
-    if not names:
-        return []
-    try:
-        root = ET.fromstring(zf.read(names[0]))
-    except Exception:
-        return []
-    if root.tag != "config":
-        return []
-    out = []
-    for obj in root.findall("object"):
-        oid = obj.get("id")
-        for vol in obj.findall("volume"):
-            first, last = int(vol.get("firstid", "-1")), int(vol.get("lastid", "-1"))
-            if first < 0 or last < first:
-                continue
-            mat = None
-            for md in vol.findall("metadata"):
-                if md.get("key") == "matrix":
-                    mat = md.get("value")
-            out.append({"first": first, "last": last, "matrix12": parse_prusa_matrix_to_12(mat) if mat else None, "object_id": oid})
-    return out
-
-
 # -----------------------------------------------------------------------------
 # Streamed 3MF packer (no giant DOM)
 # -----------------------------------------------------------------------------
@@ -563,8 +525,6 @@ def bake_roundtrip(
         with zipfile.ZipFile(input_path, "r") as zf:
             if member not in zf.namelist():
                 raise RuntimeError(f"Expected {member} in 3MF; found: {zf.namelist()}")
-
-            prusa_vols = read_prusa_sidecar(zf)  # retained (currently unused like your v8)
 
             # PASS 1: META (unit, objects, components, build)
             t_meta = time.perf_counter()

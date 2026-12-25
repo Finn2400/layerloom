@@ -18,6 +18,7 @@ from array import array
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
+import posixpath
 import re
 import xml.etree.ElementTree as ET
 import zipfile
@@ -25,6 +26,8 @@ import zipfile
 import numpy as np
 
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
+ROOT_MODEL = "3D/3dmodel.model"
+"""Where nearly every program puts the main model."""
 ABSENT = np.iinfo(np.int64).min
 """Stands for a triangle property that the file does not give."""
 
@@ -336,6 +339,27 @@ class _Model:
 
     def close(self):
         return self.tree.close()
+
+
+def root_model_name(package: zipfile.ZipFile) -> str | None:
+    """The main model of a 3MF package.
+
+    The package's own link decides. Its place among the files says nothing: OrcaSlicer, Bambu Studio
+    and LayerLoom's painted exports keep every object in a further model file, which can come first.
+    """
+    names = package.namelist()
+    if "_rels/.rels" in names:
+        try:
+            links = ET.fromstring(package.read("_rels/.rels"))
+        except ET.ParseError:
+            links = ()
+        for link in links:
+            target = posixpath.normpath((link.get("Target") or "").strip().replace("\\", "/")).lstrip("./")
+            if link.get("Type", "").endswith("/3dmodel") and target in names:
+                return target
+    if ROOT_MODEL in names:
+        return ROOT_MODEL
+    return next((name for name in names if name.startswith("3D/") and name.lower().endswith(".model")), None)
 
 
 def read_model(stream, *, block: int = _BLOCK) -> tuple[ET.Element, dict[ET.Element, Mesh]]:

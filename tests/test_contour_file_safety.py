@@ -179,19 +179,17 @@ def test_unicode_paths_reconstruct_with_legacy_windows_stdout(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("encoding", ["ascii", "cp1252", "utf-8"])
-def test_safe_assembly_status_respects_stdout_encoding(tmp_path, monkeypatch, encoding):
+def test_export_status_respects_stdout_encoding(tmp_path, monkeypatch, encoding):
     output = tmp_path / "pièce 模型.3mf"
     captured = io.BytesIO()
     with io.TextIOWrapper(captured, encoding=encoding, write_through=True) as stream:
         monkeypatch.setattr(sys, "stdout", stream)
-        stats = export.write_safe_assembly_3mf(
-            {"c": [("cube", trimesh.creation.box())]}, str(output))
+        export.write_basic_3mf([("cube", trimesh.creation.box())], str(output))
         text = captured.getvalue().decode(encoding)
-        assert "[export] wrote safe assembly 3MF" in text
+        assert "[export] wrote 1 object(s)" in text
         expected_path = str(output).encode(encoding, errors="backslashreplace").decode(encoding)
         assert expected_path in text
         assert stream.encoding == encoding
-    assert stats.leaf_mesh_count == 1
     assert output.exists()
 
 
