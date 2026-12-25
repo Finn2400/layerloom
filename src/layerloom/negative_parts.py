@@ -62,8 +62,8 @@ def _setting(element, key: str) -> str:
     return next((m.get("value", "") for m in element.findall("metadata") if m.get("key") == key), "")
 
 
-def _solid(vertices, faces):
-    """A closed solid whose triangles remember their numbers, and its identity."""
+def closed_solid(vertices, faces):
+    """A manifold3d solid whose triangles remember their numbers, or None if it is not closed; and its identity."""
     import manifold3d as mf
     used, index = np.unique(faces, return_inverse=True)
     points, triangles = np.asarray(vertices, dtype=np.float64)[used], index.reshape(-1, 3)
@@ -103,7 +103,7 @@ class NegativeParts:
     def add(self, name: str, vertices, faces, *, after: int) -> None:
         """Add a negative part that is listed after the first ``after`` normal parts."""
         name = _plain(name)
-        solid, identity = _solid(vertices, faces)
+        solid, identity = closed_solid(vertices, faces)
         if solid is None:
             self.note(f"“{name}” is a negative part, but its surface is not closed, so it was not cut out.")
             return
@@ -126,7 +126,7 @@ class NegativeParts:
                 near.append(cutter)
         if not near:
             return None
-        body, identity = _solid(vertices, faces)
+        body, identity = closed_solid(vertices, faces)
         if body is None:
             self.note(f"“{name}” was not cut by its negative parts, because its surface is not closed. "
                       "Cut it in the slicer or CAD program first.")

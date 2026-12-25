@@ -7,9 +7,8 @@ Robust Z-band slicer for LayerLoom.
 
 Slicing logic:
   - Repeats every `groups` bands (e.g. 3 → C/M/Y cycle; 4 → C/M/Y/K; 5 → C/M/Y/K/W)
-  - Uses two-plane clipping with caps
-  - Falls back to boolean intersection with a slab box
-  - Pads in XY slightly to prevent empty or degenerate slices
+  - Cuts along two planes and closes the cut faces, looking only at nearby triangles
+  - Cuts a closed part again as a solid where that leaves open edges
 
 Output:
   bands[g] = list of trimesh.Trimesh objects belonging to color group g
@@ -26,17 +25,11 @@ import math
 import numpy as np
 import trimesh
 
+from layerloom.negative_parts import closed_solid
+
 # ---------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------
-
-def _build_slab_box(slab):
-    xmin, xmax, ymin, ymax, L_eff, U_eff = slab
-    cx, cy, cz = 0.5 * (xmin + xmax), 0.5 * (ymin + ymax), 0.5 * (L_eff + U_eff)
-    ex, ey, ez = (xmax - xmin), (ymax - ymin), (U_eff - L_eff)
-    box = trimesh.creation.box(extents=(ex, ey, ez))
-    box.apply_translation([cx, cy, cz])
-    return box
 
 def _clean(m: Optional[trimesh.Trimesh]) -> Optional[trimesh.Trimesh]:
     if m is None or not isinstance(m, trimesh.Trimesh) or m.faces.size == 0:
@@ -156,66 +149,87 @@ def _face_heights(mesh: trimesh.Trimesh) -> Tuple[np.ndarray, np.ndarray]:
     return z.min(axis=1), z.max(axis=1)
 
 
-def _faces_near(mesh: trimesh.Trimesh,
-                heights: Tuple[np.ndarray, np.ndarray],
-                zL: float,
-                zU: float) -> trimesh.Trimesh:
+def _quick_cut(mesh: trimesh.Trimesh,
+               near: np.ndarray,
+               lower: float,
+               upper: float) -> Optional[trimesh.Trimesh]:
     """
-    The triangles that touch a band, in their old order. A cut through them is
-    the same as one through the whole mesh, however large that is.
+    Cut the triangles ``near`` a band along both of its planes and close the cut
+    faces. The result is the same as from the whole mesh, however large that is,
+    but it can have open edges, for example where outlines touch.
     """
-    low, high = heights
-    faces = np.asarray(mesh.faces)[(high >= zL - 1e-6) & (low <= zU + 1e-6)]
-    used, corners = np.unique(faces, return_inverse=True)
-    return trimesh.Trimesh(vertices=np.asarray(mesh.vertices)[used], faces=corners.reshape(-1, 3), process=False)
-
-
-def _slice_between(mesh: trimesh.Trimesh,
-                   zL: float,
-                   zU: float,
-                   *,
-                   z_gap: float,
-                   heights: Optional[Tuple[np.ndarray, np.ndarray]] = None) -> Optional[trimesh.Trimesh]:
-    """
-    Slice a mesh between two absolute Z planes, with a small gap deducted from
-    both ends to avoid coincident caps. ``heights`` are its ``_face_heights``,
-    which callers that cut many bands work out once.
-    """
-    zL_eff = zL + 0.5 * z_gap
-    zU_eff = zU - 0.5 * z_gap
-    if zU_eff <= zL_eff:
-        zU_eff = zL_eff + 1e-6
-
-    band = None
+    used, corners = np.unique(np.asarray(mesh.faces)[near], return_inverse=True)
+    part = trimesh.Trimesh(vertices=np.asarray(mesh.vertices)[used], faces=corners.reshape(-1, 3), process=False)
     try:
-        part = _faces_near(mesh, heights or _face_heights(mesh), zL_eff, zU_eff)
-        part = part.slice_plane([0, 0, zL_eff], [0, 0, 1], cap=True)
-        if isinstance(part, trimesh.Trimesh) and part.faces.size > 0:
-            part = part.slice_plane([0, 0, zU_eff], [0, 0, -1], cap=True)
-            if isinstance(part, trimesh.Trimesh) and part.faces.size > 0:
-                band = part
+        for height, side in ((lower, 1), (upper, -1)):
+            # The default triangulation, earcut, can leave out corners on a straight
+            # line, which the walls still use. That opened every band with a hole.
+            part = part.slice_plane([0, 0, height], [0, 0, side], cap=True, engine="manifold")
+            if not isinstance(part, trimesh.Trimesh) or not len(part.faces):
+                return None
     except Exception:
-        band = None
+        return None
+    return _clean(part)
 
-    if band is None:
-        band = _slice_convex_between(mesh, zL_eff, zU_eff)
 
-    if band is None:
-        try:
-            xmin, ymin, _ = mesh.bounds[0]
-            xmax, ymax, _ = mesh.bounds[1]
-            slab = (xmin - 1.0, xmax + 1.0, ymin - 1.0, ymax + 1.0, zL_eff, zU_eff)
-            box = _build_slab_box(slab)
-            inter = trimesh.boolean.intersection([mesh, box], engine=None)
-            band = inter if isinstance(inter, trimesh.Trimesh) else (
-                trimesh.util.concatenate(inter) if inter else None)
-        except Exception:
-            band = None
+def _cut_solid(mesh: trimesh.Trimesh,
+               cuts: List[Tuple[float, float]]) -> Optional[List[Optional[trimesh.Trimesh]]]:
+    """
+    Cut a closed mesh as a solid, or return None if it is not closed. Every band
+    comes out closed, but this takes several times the work of a quick cut.
+    Halving the solid again and again keeps the pieces that are cut small.
+    """
+    solid, _ = closed_solid(mesh.vertices, mesh.faces)
+    if solid is None:
+        return None
 
-    band = _repair_band_volume(mesh, band)
-    if band is not None:
-        band._cache.clear()  # The checks leave arrays many times the size of the band itself.
-    return band
+    def halve(solid, cuts):
+        if solid.is_empty():  # Asking also makes manifold3d finish this cut before it is cut again.
+            return [None] * len(cuts)
+        if len(cuts) == 1:
+            data = solid.to_mesh64()
+            return [trimesh.Trimesh(vertices=np.array(data.vert_properties)[:, :3],
+                                    faces=np.array(data.tri_verts, dtype=np.int64), process=False)]
+        half = len(cuts) // 2
+        return (halve(solid.trim_by_plane((0, 0, -1), -cuts[half - 1][1]), cuts[:half])
+                + halve(solid.trim_by_plane((0, 0, 1), cuts[half][0]), cuts[half:]))
+
+    return halve(solid.trim_by_plane((0, 0, 1), cuts[0][0]).trim_by_plane((0, 0, -1), -cuts[-1][1]), cuts)
+
+
+def _cut_bands(mesh: trimesh.Trimesh,
+               spans: List[Tuple[float, float]],
+               *,
+               z_gap: float) -> List[Optional[trimesh.Trimesh]]:
+    """
+    Cut a mesh between pairs of absolute heights, given from the bottom up. Each
+    band loses half of a small gap at both ends, so that its neighbors do not
+    touch it. None stands for a band with nothing in it.
+    """
+    cuts = [(zL + 0.5 * z_gap, max(zU - 0.5 * z_gap, zL + 0.5 * z_gap + 1e-6)) for zL, zU in spans]
+    low, high = _face_heights(mesh)
+    bands: List[Optional[trimesh.Trimesh]] = []
+    not_closed = []
+    for lower, upper in cuts:
+        near = (high >= lower - 1e-6) & (low <= upper + 1e-6)
+        band = _quick_cut(mesh, near, lower, upper) if near.any() else None
+        if near.any() and not (band is not None and band.is_volume):
+            not_closed.append(len(bands))
+        bands.append(band)
+    if not_closed:
+        again = _cut_solid(mesh, [cuts[index] for index in not_closed])
+        for place, index in enumerate(not_closed):
+            if again is not None:
+                bands[index] = again[place]
+                continue
+            band = bands[index]  # The source is open itself, so make the best of it.
+            if band is None:
+                band = _slice_convex_between(mesh, *cuts[index])
+            bands[index] = _repair_band_volume(mesh, band)
+    for band in bands:
+        if band is not None:
+            band._cache.clear()  # The checks leave arrays many times the size of the band itself.
+    return bands
 
 
 # ---------------------------------------------------------------------
@@ -229,8 +243,7 @@ def slice_repeating(mesh: trimesh.Trimesh,
                     *,
                     z_gap: float = 1e-3) -> List[List[trimesh.Trimesh]]:
     """
-    Slice a mesh into repeating Z-bands using robust two-plane cutting with
-    capping, and a boolean slab fallback.
+    Slice a mesh into repeating Z-bands. The bands of a closed mesh are closed.
 
     Args
     ----
@@ -258,15 +271,10 @@ def slice_repeating(mesh: trimesh.Trimesh,
     k_max = math.ceil((maxz - z0) / step) - 1
 
     bands: List[List[trimesh.Trimesh]] = [[] for _ in range(groups)]
-    heights = _face_heights(mesh)
-
-    for k in range(k_min, k_max + 1):
-        band = _slice_between(mesh, z0 + k * step, z0 + (k + 1) * step, z_gap=z_gap, heights=heights)
-        if band is None:
-            continue
-
-        g = (k % groups + groups) % groups
-        bands[g].append(band)
+    spans = [(z0 + k * step, z0 + (k + 1) * step) for k in range(k_min, k_max + 1)]
+    for k, band in enumerate(_cut_bands(mesh, spans, z_gap=z_gap), k_min):
+        if band is not None:
+            bands[k % groups].append(band)
 
     return bands
 
@@ -284,4 +292,4 @@ def slice_interval(
     min_z, max_z = (float(value) for value in mesh.bounds[:, 2])
     if max_z <= z_lower or min_z >= z_upper:
         return None
-    return _slice_between(mesh, z_lower, z_upper, z_gap=z_gap)
+    return _cut_bands(mesh, [(z_lower, z_upper)], z_gap=z_gap)[0]

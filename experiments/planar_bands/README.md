@@ -94,8 +94,8 @@ this isolated implementation.
 ## Measured geometry results
 
 The seven-fixture comparison uses 0.20 mm bands, sampled at z=0.10 mm, and a
-0.03 mm repair limit. The baseline is the committed `strata._slice_between`
-implementation, not an external slicer.
+0.03 mm repair limit. The baseline is LayerLoom's own 3D cutter of that time
+(`strata._slice_between`, now `strata.slice_interval`), not an external slicer.
 
 | Fixture | 2D reconstruction | Existing 3D cutter |
 | --- | --- | --- |
@@ -364,7 +364,8 @@ Three methods use the same original inputs, orientation, scale, global Z
 origin, original per-part band indices, PAT assignments, 0.20 mm layer height,
 and 0.001 mm gap:
 
-- `cut`: existing `_slice_between` calls, including their normal fallbacks.
+- `cut`: LayerLoom's own 3D cutter of that time, including its fallbacks. It has
+  since learned to close every layer of a closed part, so a new run differs.
 - `repair_cut`: the actual MeshLab helper's default `repair_geometry` kernel,
   including its topology checks, followed by the existing global destructive
   repair rejection guard and the same cuts. Ordinary 3MF weaving can skip this

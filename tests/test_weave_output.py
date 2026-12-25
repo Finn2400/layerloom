@@ -37,6 +37,19 @@ def test_points_keep_their_places(cube):
     assert set(points[:, 2]) == {round(n / 10 + gap, 4) for n in range(10) for gap in (.0005, .0995)}
 
 
+def test_layers_of_a_hollow_part_are_closed(tmp_path):
+    """Slicers report open edges as errors. Layers around a hole used to have some."""
+    outer, cavity = trimesh.creation.box(extents=[1, 1, 1]), trimesh.creation.box(extents=[.5, .5, .5])
+    cavity.invert()
+    hollow = trimesh.util.concatenate([outer, cavity])
+    hollow.apply_translation([100, 100, .5])
+    write_basic_3mf([("hollow__PAT_cmy__", hollow)], str(tmp_path / "hollow.3mf"))
+    colors = [mesh for _, mesh in read_parts([_weave(tmp_path / "hollow.3mf")["output_path"]])]
+    assert len(colors) == 3 and all(mesh.is_volume for mesh in colors)
+    # The gaps between the layers take away 0.005 mm of solid and 0.005 mm of hollow height.
+    assert sum(mesh.volume for mesh in colors) == pytest.approx(1 - .125 - .005 - .005 * .75, abs=1e-6)
+
+
 def test_nothing_is_left_behind(cube, tmp_path, monkeypatch):
     scratch = tmp_path / "scratch"
     scratch.mkdir()

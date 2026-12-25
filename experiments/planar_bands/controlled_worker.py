@@ -39,7 +39,7 @@ from layerloom.ingest import read_parts
 from layerloom.planar_bands import RepairConfig, extrude_profile, reconstruct_layer_profiles, section_profile
 from layerloom.planar_materials import partition_materials
 from layerloom.repair import MeshGeometryCounts, repair_rejection_reason
-from layerloom.strata import _slice_between
+from layerloom.strata import slice_interval
 from layerloom.tokens import TOKEN_ALPHABET
 
 CASES = ("cubes", "benchy", "hollow_tube", "hollow_tube_gap020")
@@ -141,7 +141,7 @@ def _warmup(legacy, *, planar=None):
     mesh = trimesh.creation.box(extents=(1, 1, 1))
     mesh.apply_translation((0, 0, 0.5))
     legacy.repair_geometry(mesh.vertices, mesh.faces, legacy.RepairConfig(quiet=True))
-    _slice_between(mesh.copy(), 0.2, 0.4, z_gap=Z_GAP)
+    slice_interval(mesh.copy(), 0.2, 0.4, z_gap=Z_GAP)
     profile = make_profile(mesh.copy(), 0.3, config)
     band = make_mesh(profile.region, 0.2005, 0.3995)
     regions, _, errors = partition_materials({"c": [profile.region]}, precision=CONFIG.precision,
@@ -412,7 +412,7 @@ def run_case(case, height, method, audit=True, *, input_path=None, baseline_plan
                     if mesh is not None:
                         by_layer[record["layer_index"]][record["token"]].append(profile.region)
             else:
-                mesh = _slice_between(effective[record["part_index"]][1], low, high, z_gap=Z_GAP)
+                mesh = slice_interval(effective[record["part_index"]][1], low, high, z_gap=Z_GAP)
         except Exception as exc:
             record["exception"] = f"{type(exc).__name__}: {exc}"
             record["failure"] = "exception"

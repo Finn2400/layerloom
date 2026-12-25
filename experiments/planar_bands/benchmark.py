@@ -16,7 +16,7 @@ from shapely.geometry import Polygon, box
 import trimesh
 
 from layerloom.planar_bands import RepairConfig, extrude_profile, section_profile
-from layerloom.strata import _slice_between
+from layerloom.strata import slice_interval
 
 
 def cube(height=1.0):
@@ -105,7 +105,7 @@ def run(output):
         start = time.perf_counter()
         baseline_error = None
         try:
-            baseline = _slice_between(source.copy(), low, high, z_gap=0.001)
+            baseline = slice_interval(source.copy(), low, high, z_gap=0.001)
         except Exception as exc:
             baseline = None
             baseline_error = f"{type(exc).__name__}: {exc}"

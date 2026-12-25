@@ -4,6 +4,7 @@
 
 Fixed:
 
+- Closes every layer when weaving by layers. Layers of parts with a hole came out with open edges, which slicers report as errors, and in rare cases a layer lost a piece of the part.
 - Keeps the color of each part inside that part. Where parts touch, the first one no longer colors half a millimeter of its neighbor; where they overlap slightly, the later part wins, as in slicers.
 - Cuts out negative parts and leaves out modifiers and support shapes, as slicers do, and says so in a note. Headless weaving used to print them as solid parts.
 - Keeps a finished export when the old file is open in another program: it retries, then saves under a new name beside it.
