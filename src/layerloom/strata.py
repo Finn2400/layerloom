@@ -253,7 +253,10 @@ def _slice_between(mesh: trimesh.Trimesh,
         except Exception:
             band = None
 
-    return _repair_band_volume(mesh, band)
+    band = _repair_band_volume(mesh, band)
+    if band is not None:
+        band._cache.clear()  # The checks leave arrays many times the size of the band itself.
+    return band
 
 
 def token_run_segments(run: str) -> List[Tuple[str, int, int]]:
