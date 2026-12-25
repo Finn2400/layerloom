@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse, zipfile, sys
-import xml.etree.ElementTree as ET
+
+from layerloom.mesh_xml import read_outline
 
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 NS = {"m": CORE_NS}
@@ -88,8 +89,8 @@ def main():
             if not model_name:
                 print("ERROR: 3D/*.model not found in archive.", file=sys.stderr)
                 return 2
-            xml_bytes = zf.read(model_name)
-        root = ET.fromstring(xml_bytes)
+            with zf.open(model_name) as stream:
+                root, _lists = read_outline(stream, text=False)
     except Exception as e:
         print(f"ERROR: failed to open/parse 3MF: {e}", file=sys.stderr)
         return 2

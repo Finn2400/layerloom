@@ -21,6 +21,7 @@ from layerloom.calibrated_palette import (
     normalize_hex,
     palette_uses_calibrated_lab,
 )
+from layerloom.mesh_xml import read_outline
 from layerloom.tokens import COLOR_OBJECT_LABELS, PAT_TAG_RE, TOKEN_HEX
 from layerloom.transform_3mf import write_transformed_3mf
 
@@ -262,7 +263,8 @@ def collect_source_metadata(input_3mf: str) -> dict[str, dict[str, str]]:
         model_name = _find_model_xml_name(zf)
         if not model_name:
             raise RuntimeError("No 3D/*.model found in 3MF.")
-        root = ET.fromstring(zf.read(model_name))
+        with zf.open(model_name) as stream:
+            root, _lists = read_outline(stream, text=False)
     out: dict[str, dict[str, str]] = {}
     for obj in _mesh_objects(root):
         oid = obj.get("id")

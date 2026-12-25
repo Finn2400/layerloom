@@ -9,7 +9,7 @@ This file is a direct working snapshot of v57, including the exact
 """
 
 from __future__ import annotations
-import os, re, sys, io, json, zipfile, colorsys, math, hashlib, importlib, time, gc
+import os, re, sys, json, zipfile, colorsys, math, hashlib, importlib, time, gc
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Tuple, Optional
@@ -22,8 +22,12 @@ except ImportError:
     from runtime import log_worker_result, repair_available, worker_command, worker_process_options, worker_failure_message
 try:
     from layerloom.publish import atomic_output, new_name_note
+    from layerloom.mesh_xml import read_outline, write_model
+    from layerloom.repair import count_3mf_mesh_geometry, repair_rejection_reason
 except ImportError:
     from publish import atomic_output, new_name_note
+    from mesh_xml import read_outline, write_model
+    from repair import count_3mf_mesh_geometry, repair_rejection_reason
 
 try:
     import resource
@@ -41,6 +45,7 @@ try:
         axis_angle_rotation,
         align_vectors_rotation,
         embed_rotation_matrix,
+        placed_meshes,
     )
 except Exception:
     from transform_3mf import (
@@ -53,6 +58,7 @@ except Exception:
         axis_angle_rotation,
         align_vectors_rotation,
         embed_rotation_matrix,
+        placed_meshes,
     )
 
 try:
@@ -179,7 +185,6 @@ _VTK_MOD = None
 GUI_LARGE_PACKAGE_MB = 128.0
 GUI_LARGE_MODEL_XML_MB = 512.0
 GUI_STREAMING_MODEL_XML_MB = 128.0
-GUI_ID_STAMP_MODEL_XML_MB = 128.0
 
 
 def _get_vtk():
@@ -245,12 +250,9 @@ def _find_model_xml_name(zf: zipfile.ZipFile) -> Optional[str]:
     return None
 
 def _read_model_root(zf: zipfile.ZipFile, model_name: str) -> ET.Element:
-    return ET.fromstring(zf.read(model_name))
-
-def _xml_bytes(root: ET.Element) -> bytes:
-    buf = io.BytesIO()
-    ET.ElementTree(root).write(buf, encoding="utf-8", xml_declaration=True)
-    return buf.getvalue()
+    """The model's tree for names, notes and placement; its point and triangle lists are empty."""
+    with zf.open(model_name) as stream:
+        return read_outline(stream, text=False)[0]
 
 def _all_model_objects(root: ET.Element) -> List[ET.Element]:
     res = root.find("m:resources", NS)
@@ -497,69 +499,12 @@ def _target_colors_to_levels(target_colors: int) -> int:
     target_colors = max(2, int(target_colors))
     return max(2, int(math.ceil(target_colors ** (1.0 / 3.0))))
 
-def _count_3mf_mesh_geometry(path: str) -> Dict[str, int]:
-    counts = {"objects": 0, "vertices": 0, "triangles": 0}
-    with zipfile.ZipFile(path, "r") as zf:
-        model_name = _find_model_xml_name(zf)
-        if not model_name:
-            return counts
-        current = None
-        with zf.open(model_name, "r") as model_fp:
-            for event, elem in ET.iterparse(model_fp, events=("start", "end")):
-                tag = _strip_ns(elem.tag)
-                if event == "start" and tag == "object":
-                    current = {
-                        "type": (elem.get("type") or "").strip().lower(),
-                        "has_mesh": False,
-                        "vertices": 0,
-                        "triangles": 0,
-                    }
-                elif event == "start" and tag == "mesh" and current is not None:
-                    current["has_mesh"] = True
-                elif event == "end" and current is not None:
-                    if tag == "vertex" and current["has_mesh"]:
-                        current["vertices"] += 1
-                    elif tag == "triangle" and current["has_mesh"]:
-                        current["triangles"] += 1
-                    elif tag == "object":
-                        obj_type = current["type"]
-                        if current["has_mesh"] and (not obj_type or obj_type == "model"):
-                            counts["objects"] += 1
-                            counts["vertices"] += int(current["vertices"])
-                            counts["triangles"] += int(current["triangles"])
-                        current = None
-                if event == "end":
-                    elem.clear()
-    return counts
-
 def _glb_repair_rejection_reason(split_3mf: str, repaired_3mf: str) -> Optional[str]:
     try:
-        before = _count_3mf_mesh_geometry(split_3mf)
-        after = _count_3mf_mesh_geometry(repaired_3mf)
+        return repair_rejection_reason(count_3mf_mesh_geometry(split_3mf), count_3mf_mesh_geometry(repaired_3mf))
     except Exception as e:
         _log("WARN", f"[glb-import] Could not inspect repaired 3MF geometry: {e}")
         return None
-
-    before_tris = int(before.get("triangles") or 0)
-    after_tris = int(after.get("triangles") or 0)
-    before_verts = int(before.get("vertices") or 0)
-    after_verts = int(after.get("vertices") or 0)
-    if before_tris <= 0 or after_tris <= 0:
-        return None
-
-    tri_ratio = after_tris / float(before_tris)
-    vert_ratio = after_verts / float(before_verts) if before_verts > 0 else 1.0
-    if before_tris >= 1000 and tri_ratio < 0.25:
-        return (
-            "Repair discarded; continuing with unrepaired GLB split because repair removed "
-            f"too much geometry (triangles {before_tris}->{after_tris}, {tri_ratio:.1%})."
-        )
-    if before_verts >= 1000 and vert_ratio < 0.20:
-        return (
-            "Repair discarded; continuing with unrepaired GLB split because repair removed "
-            f"too many vertices (vertices {before_verts}->{after_verts}, {vert_ratio:.1%})."
-        )
-    return None
 
 def _metadata_key(name: Optional[str]) -> str:
     s = str(name or "").strip()
@@ -606,82 +551,6 @@ def _oid_to_import_build_label_map(root: ET.Element) -> Dict[str, str]:
             out[oid] = label
     return out
 
-def _read_model_summary_streaming(path: str) -> Dict[str, object]:
-    summary: Dict[str, object] = {
-        "oid_to_name": {},
-        "source_hex_by_oid": {},
-        "stack_token_by_oid": {},
-        "import_name_by_oid": {},
-        "ordered": [],
-        "real_oids": set(),
-        "model_objects": [],
-    }
-    with zipfile.ZipFile(path, "r") as zf:
-        model_name = _find_model_xml_name(zf)
-        if not model_name:
-            raise RuntimeError("No 3D/*.model found")
-        with zf.open(model_name, "r") as model_fp:
-            current_object = None
-            for event, elem in ET.iterparse(model_fp, events=("start", "end")):
-                tag = _strip_ns(elem.tag)
-                if event == "start":
-                    if tag == "object":
-                        current_object = {
-                            "id": elem.get("id") or "",
-                            "name": elem.get("name") or "",
-                            "type": (elem.get("type") or "").strip().lower(),
-                            "has_mesh": False,
-                            "source_hex": None,
-                            "stack_token": None,
-                            "import_build_label": None,
-                        }
-                    elif tag == "mesh" and current_object is not None:
-                        current_object["has_mesh"] = True
-                    continue
-
-                if tag == "metadata" and current_object is not None:
-                    key = _metadata_key(elem.get("name"))
-                    text = (elem.text or "").strip()
-                    if key in ("Title", "Name") and text and not current_object["name"]:
-                        current_object["name"] = text
-                    elif key == "source_hex":
-                        hx = _normalize_hex(text)
-                        if hx:
-                            current_object["source_hex"] = hx
-                    elif key == "stack_token":
-                        tok = text.lower()
-                        if tok:
-                            current_object["stack_token"] = tok
-                    elif key == "import_source_build_label":
-                        label = _sanitize_part_label(text)
-                        if label:
-                            current_object["import_build_label"] = label
-                elif tag == "item":
-                    oid = elem.get("objectid")
-                    if oid:
-                        summary["ordered"].append(oid)
-                elif tag == "object" and current_object is not None:
-                    oid = str(current_object["id"] or "")
-                    obj_type = str(current_object["type"] or "")
-                    has_mesh = bool(current_object["has_mesh"])
-                    if oid and has_mesh and (not obj_type or obj_type == "model"):
-                        name = str(current_object["name"] or f"object_{oid}")
-                        summary["oid_to_name"][oid] = name
-                        summary["real_oids"].add(oid)
-                        summary["model_objects"].append((oid, name))
-                        hx = current_object.get("source_hex")
-                        if hx:
-                            summary["source_hex_by_oid"][oid] = hx
-                        tok = current_object.get("stack_token")
-                        if tok:
-                            summary["stack_token_by_oid"][oid] = tok
-                        import_name = current_object.get("import_build_label")
-                        if import_name:
-                            summary["import_name_by_oid"][oid] = str(import_name)
-                    current_object = None
-                elem.clear()
-    return summary
-
 def _read_source_hex_manifest(path: str) -> Dict[str, str]:
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -712,7 +581,7 @@ def _stamp_object_metadata(obj_el: ET.Element, new_label: str) -> None:
 def _sync_build_partnumbers(root: ET.Element) -> None:
     build = root.find("m:build", NS)
     res = root.find("m:resources", NS)
-    if not build or not res:
+    if build is None or res is None:
         return
     idmap = {o.get("id"): o for o in res.findall("m:object", NS)}
     for item in build.findall("m:item", NS):
@@ -728,21 +597,13 @@ def _stamp_ids_only(input_3mf: str, *, directory: Optional[str] = None, output_p
     preserving any existing __PAT_*__ and trailing __E###.
     """
     tmp_out = output_path or os.path.join(directory or tempfile.gettempdir(), f"preview_id_{os.path.basename(input_3mf)}")
-    info = _3mf_size_info(input_3mf)
-    model_bytes = info.get("model_bytes") or 0
-    if model_bytes >= GUI_ID_STAMP_MODEL_XML_MB * 1024.0 * 1024.0:
-        _log("WARN", f"ID-stamping skipped for large model XML: {_bytes_to_mb(model_bytes):.1f} MB")
-        return input_3mf
-    is_large, reason, _info = _large_3mf_reason(input_3mf)
-    if is_large:
-        _log("WARN", f"ID-stamping skipped in large-file safety mode: {reason}")
-        return input_3mf
     try:
         with zipfile.ZipFile(input_3mf, "r") as zin:
             model_name = _find_model_xml_name(zin)
             if not model_name:
                 return input_3mf
-            root = ET.fromstring(zin.read(model_name))
+            with zin.open(model_name) as stream:
+                root, lists = read_outline(stream)
             others = {n: zin.read(n) for n in zin.namelist() if n != model_name}
 
         for obj in _all_model_objects(root):
@@ -756,10 +617,10 @@ def _stamp_ids_only(input_3mf: str, *, directory: Optional[str] = None, output_p
 
         _sync_build_partnumbers(root)
 
-        with zipfile.ZipFile(tmp_out, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+        with zipfile.ZipFile(tmp_out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zout:
             for n, data in others.items():
                 zout.writestr(n, data)
-            zout.writestr(model_name, _xml_bytes(root))
+            write_model(zout, model_name, root, lists)
         return tmp_out
     except Exception as e:
         _log("WARN", "ID-stamping failed, using original:", e)
@@ -767,8 +628,25 @@ def _stamp_ids_only(input_3mf: str, *, directory: Optional[str] = None, output_p
 
 
 # ─────────────────────────────────────────────────────────────────────
-# PyVista viewer (NOW USES PLY CACHE)
+# PyVista viewer, which reads every part from a file of its own
 # ─────────────────────────────────────────────────────────────────────
+def _preview_file(folder: str, part_name: str) -> str:
+    """The file that holds a part's mesh. Part names may be longer than file names, or contain a slash."""
+    digest = hashlib.sha256(part_name.encode("utf-8", "surrogatepass")).hexdigest()
+    return os.path.join(folder, f"{digest[:32]}.ply")
+
+def _write_ply(path: str, points: np.ndarray, triangles: np.ndarray) -> None:
+    faces = np.empty(len(triangles), dtype=[("count", "u1"), ("corners", "<i4", 3)])
+    faces["count"], faces["corners"] = 3, triangles
+    with open(path, "wb") as out:
+        out.write(
+            f"ply\nformat binary_little_endian 1.0\nelement vertex {len(points)}\n"
+            "property float x\nproperty float y\nproperty float z\n"
+            f"element face {len(triangles)}\nproperty list uchar int vertex_indices\nend_header\n".encode("ascii")
+        )
+        points.astype("<f4").tofile(out)
+        faces.tofile(out)
+
 class PVWindow:
     _show_part_name_labels = True
 
@@ -932,7 +810,7 @@ class PVWindow:
             _log("DEBUG", f"[build_scene] Attempting to load {len(names_in_order)} parts from build order...")
 
             for nm in names_in_order:
-                ply_path = os.path.join(self.temp_ply_dir, f"{nm}.ply")
+                ply_path = _preview_file(self.temp_ply_dir, nm)
                 if not os.path.exists(ply_path):
                     _log("WARN", f"[build_scene] Cache miss: Could not find '{ply_path}'")
                     continue
@@ -3150,36 +3028,6 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         self._clear_ply_cache()
         gc.collect()
 
-    def _resolve_oid_for_preview_node(self, node_name: str, geom_name: Optional[str] = None) -> Optional[str]:
-        candidates: List[str] = []
-        for raw in (node_name, geom_name):
-            if raw:
-                candidates.append(str(raw))
-        for raw in candidates:
-            oid = _oid_from_labeled_name(raw)
-            if oid:
-                return oid
-        for raw in candidates:
-            oid = self.name_to_oid.get(raw)
-            if oid:
-                return oid
-        norm_to_oid = {_normalize_for_match(name): oid for oid, name in self.oid_to_name.items()}
-        sorted_names = sorted(self.oid_to_name.items(), key=lambda item: len(item[1]), reverse=True)
-        for raw in candidates:
-            norm = _normalize_for_match(raw)
-            if not norm:
-                continue
-            oid = norm_to_oid.get(norm)
-            if oid:
-                return oid
-            for candidate_oid, candidate_name in sorted_names:
-                candidate_norm = _normalize_for_match(candidate_name)
-                if candidate_norm and norm.startswith(candidate_norm):
-                    suffix = norm[len(candidate_norm):]
-                    if suffix and re.fullmatch(r"[0-9a-f]{6,}", suffix):
-                        return candidate_oid
-        return None
-
     def _materialize_current_model(self, output_path: str, *, include_assignments: bool) -> TransformPlan:
         if not self.base_file:
             raise RuntimeError("Open a .3mf first.")
@@ -3204,14 +3052,6 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         )
         _perf_log("transform write", t_write, extra=os.path.basename(output_path))
         return plan
-
-    def _refresh_preview_from_current_file(self, *, force: bool = False):
-        if not self.current_file or (self.large_model_mode and not force):
-            return
-        self._export_ply_cache()
-        self._build_or_rebuild_viewer()
-        self._tint_viewer_from_assignments()
-        gc.collect()
 
     def _apply_rotation_delta(self, delta_rotation: np.ndarray):
         current = orthonormalize_rotation(self.pending_rotation_matrix)
@@ -3449,7 +3289,8 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             _log("ERROR", f"Failed to clear PLY cache: {e}")
 
     def _export_ply_cache(self):
-        if not self.current_file or not _TRIMESH_OK:
+        """Write every part of the current file to a mesh file that the viewer reads."""
+        if not self.current_file:
             return
         total_t0 = time.perf_counter()
         try:
@@ -3457,175 +3298,41 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             cache_sig = (
                 os.path.abspath(self.current_file),
                 int(st.st_size),
-                int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000))),
+                int(st.st_mtime_ns),
                 tuple(self._names_in_build_order),
             )
-        except Exception:
+        except OSError:
             cache_sig = None
         if cache_sig and cache_sig == self._ply_cache_signature:
-            expected = []
-            for nm in self._names_in_build_order:
-                safe_nm = re.sub(r'[\\/*?:"<>|]', "_", nm)
-                expected.append(os.path.join(self.temp_ply_dir, f"{safe_nm}.ply"))
+            expected = [_preview_file(self.temp_ply_dir, name) for name in self._names_in_build_order]
             if expected and all(os.path.exists(p) for p in expected):
                 _log("INFO", f"[preview] reusing existing PLY cache for {os.path.basename(self.current_file)}")
                 return
         self._clear_ply_cache()
-        _log("INFO", f"Loading 3MF with trimesh from: {self.current_file}")
+        parts: Dict[str, List[Tuple[np.ndarray, np.ndarray]]] = {}
         try:
-            t_load = time.perf_counter()
-            scene = trimesh.load_scene(self.current_file, process=False)
-            _perf_log("preview scene load", t_load, extra=os.path.basename(self.current_file))
+            for oid, points, triangles in placed_meshes(self.current_file):
+                parts.setdefault(oid, []).append((points, triangles))
+            for oid in list(parts):
+                copies = parts.pop(oid)
+                name = self.oid_to_name.get(oid)
+                if not name:
+                    _log("WARN", f"[preview] object {oid} has no name in the parts list. Skipping it.")
+                    continue
+                points = np.concatenate([p for p, _ in copies]) if len(copies) > 1 else copies[0][0]
+                starts = np.cumsum([0] + [len(p) for p, _ in copies[:-1]])
+                triangles = np.concatenate([t + start for (_, t), start in zip(copies, starts)])
+                _write_ply(_preview_file(self.temp_ply_dir, name), points, triangles)
         except Exception as e:
-            _log("ERROR", f"trimesh.load_scene failed: {e}")
-            self._error("Preview Cache", f"trimesh failed to load the 3MF scene: {e}")
+            _log("ERROR", f"[preview] could not prepare the parts: {e}")
+            self._error("Preview", f"The 3D preview could not be prepared:\n{e}")
             return
-
-        if isinstance(scene, trimesh.Trimesh):
-            scene = trimesh.Scene(scene)
-
-        exported_count = 0
-        export_time = 0.0
-        for node_name in scene.graph.nodes_geometry:
-            try:
-                transform, geom_name = scene.graph[node_name]
-                mesh = scene.geometry[geom_name].copy()
-                mesh.apply_transform(transform)
-                oid = self._resolve_oid_for_preview_node(str(node_name), str(geom_name))
-                if not oid:
-                    _log("WARN", f"Could not map preview node '{node_name}' to an OID. Skipping export.")
-                    continue
-                correct_name = self.oid_to_name.get(oid)
-                if not correct_name:
-                    _log("WARN", f"Mapped preview node '{node_name}' to OID '{oid}', but oid_to_name has no entry. Skipping.")
-                    continue
-                safe_name = re.sub(r'[\\/*?:"<>|]', "_", correct_name)
-                ply_path = os.path.join(self.temp_ply_dir, f"{safe_name}.ply")
-                t_export = time.perf_counter()
-                mesh.export(ply_path)
-                export_time += time.perf_counter() - t_export
-                exported_count += 1
-                del mesh
-            except Exception as e:
-                _log("ERROR", f"Failed to export mesh node '{node_name}': {e}")
-        scene = None
-        gc.collect()
-        _log("INFO", f"PLY cache export complete. Exported {exported_count} files.")
-        if exported_count > 0:
+        exported = sum(os.path.exists(_preview_file(self.temp_ply_dir, name)) for name in self._names_in_build_order)
+        if exported:
             self._ply_cache_signature = cache_sig
-        _perf_log("preview cache export", total_t0, extra=f"ply_files={exported_count} export_only={export_time:.3f}s")
-        if exported_count == 0 and len(self._names_in_build_order) > 0:
-            self._error("Preview Cache", "Failed to export any parts to the PLY cache. The 3D preview will be empty.")
-
-    def _reload_current(self):
-        source_file = self.base_file or self.current_file
-        if not source_file:
-            return
-        t_reload = time.perf_counter()
-        previous_sel = self._current_selected_oid() or self._last_picked_oid
-        self.large_model_mode, self.large_model_reason, self.large_model_info = _large_3mf_reason(source_file)
-
-        root = None
-        summary = None
-        try:
-            t_xml = time.perf_counter()
-            if self.large_model_mode:
-                summary = _read_model_summary_streaming(source_file)
-                _perf_log("reload xml streaming summary", t_xml, extra=os.path.basename(source_file))
-            else:
-                with zipfile.ZipFile(source_file, "r") as zf:
-                    m = _find_model_xml_name(zf)
-                    root = _read_model_root(zf, m)
-                _perf_log("reload xml parse", t_xml, extra=os.path.basename(source_file))
-        except Exception as e:
-            self._error("Open 3MF", str(e))
-            return
-
-        self.assignments = {}
-        self._last_picked_oid = None
-        if self.large_model_mode:
-            self.oid_to_name = dict(summary["oid_to_name"])
-            source_hex_by_oid = dict(summary["source_hex_by_oid"])
-            stack_token_by_oid = dict(summary.get("stack_token_by_oid", {}))
-            import_name_by_oid = dict(summary.get("import_name_by_oid", {}))
-            ordered = list(summary["ordered"])
-            real_oids = set(summary["real_oids"])
-            model_objects = list(summary["model_objects"])
-        else:
-            self.oid_to_name = _oid_to_name_map(root)
-            source_hex_by_oid = _oid_to_source_hex_map(root)
-            stack_token_by_oid = _oid_to_stack_token_map(root)
-            import_name_by_oid = _oid_to_import_build_label_map(root)
-            ordered = _build_items_order(root)
-            real_oids = _mesh_oid_set(root)
-            model_objects = []
-            for o in _all_model_objects(root):
-                oid = o.get("id")
-                if not oid or oid not in real_oids:
-                    continue
-                model_objects.append((oid, o.get("name") or f"object_{oid}"))
-        self.oid_to_import_name = dict(import_name_by_oid)
-        self.oid_to_display_name = _build_preferred_display_name_map(model_objects, self.oid_to_name, import_name_by_oid)
-        self.name_to_oid = {v: k for k, v in self.oid_to_name.items()}
-
-        self.parts_table.clear()
-        self.parts_table.setHeaderLabels(["Part", "Hex", "Pattern"])
-        self.model_objects = []
-        for oid, raw_name in model_objects:
-            item = QtWidgets.QTreeWidgetItem([self.oid_to_display_name.get(oid, _clean_part_display_name(raw_name)), "", ""])
-            item.setData(0, QtCore.Qt.UserRole, oid)
-            self.parts_table.addTopLevelItem(item)
-            self.model_objects.append((oid, raw_name))
-
-        viewer_names = [self.oid_to_name.get(oid, f"object_{oid}") for oid in ordered if oid in real_oids]
-        all_real_names = [n for _, n in self.model_objects]
-        seen = set(viewer_names)
-        viewer_names += [n for n in all_real_names if n not in seen]
-        self._names_in_build_order = viewer_names
-
-        _log(
-            "INFO",
-            f"[xml] total objects: {len(self.oid_to_name)}; with mesh: {len(real_oids)}; "
-            f"build items: {len(ordered)}; viewer names: {len(self._names_in_build_order)}",
-        )
-
-        for oid, name in self.model_objects:
-            entry = _grouped_color_assignment_for_name(name)
-            if entry:
-                self._set_assignment_for_oid(oid, entry)
-        self._apply_source_metadata_assignments(source_hex_by_oid, stack_token_by_oid)
-
-        if previous_sel:
-            self._select_part_by_oid(previous_sel, flash=False)
-
-        if self.large_model_mode:
-            self.current_file = source_file
-            self.transformed_preview_file = None
-            self.viewer_tool_mode = "normal"
-            if self.viewer:
-                try:
-                    self.viewer._teardown_scene()
-                except Exception as e:
-                    _log("WARN", f"[large-model] viewer teardown failed: {e}")
-            pkg_mb = _bytes_to_mb(self.large_model_info.get("package_bytes"))
-            model_mb = _bytes_to_mb(self.large_model_info.get("model_bytes"))
-            self.transform_info_label.setText(
-                f"Large-file safety mode active | package {pkg_mb:.1f} MB | model XML {model_mb:.1f} MB | 3D preview skipped"
-            )
-            self.transform_info_label.setStyleSheet("color: #ffb347;")
-            self._set_viewer_hint("3D preview skipped in large-file safety mode.")
-            _log("WARN", f"[large-model] safe mode enabled for {os.path.basename(source_file)}: {self.large_model_reason}")
-        else:
-            if self.base_file:
-                if not self._apply_transform_preview(quiet=True):
-                    self.current_file = source_file
-                    self._refresh_preview_from_current_file()
-            else:
-                self.current_file = source_file
-                self._refresh_preview_from_current_file()
-        self._refresh_transform_readout()
-        self._refresh_status_summary()
-        _perf_log("reload current", t_reload, extra=f"objects={len(self.model_objects)} viewer_names={len(self._names_in_build_order)}")
+        elif self._names_in_build_order:
+            self._error("Preview", "The file has no part to show. The 3D preview will be empty.")
+        _perf_log("preview cache export", total_t0, extra=f"ply_files={exported}")
 
     def _dump_assignments(self):
         print("\n[assignments dump]")
@@ -3719,21 +3426,14 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
     def _preweave_pat_audit(self, path: str, title="[pre-weave PAT check]"):
         try:
             _log("INFO", title)
-            is_large, reason, _info = _large_3mf_reason(path)
-            if is_large:
-                summary = _read_model_summary_streaming(path)
-                objs = list(summary["model_objects"])
-                _log("WARN", f"{title} using streaming summary in large-file safety mode: {reason}")
-                for oid, nm in objs[:25]:
-                    _log("INFO", f"OID {oid:>4}  NAME {nm}")
-                if len(objs) > 25:
-                    _log("INFO", f"... {len(objs) - 25} additional object(s) omitted from audit log")
-                return
             with zipfile.ZipFile(path, "r") as zf:
                 m = _find_model_xml_name(zf)
                 root = _read_model_root(zf, m)
-            for obj in _all_model_objects(root):
+            objects = _all_model_objects(root)
+            for obj in objects[:25]:
                 _log("INFO", f"OID {obj.get('id'):>4}  NAME {obj.get('name', '')}")
+            if len(objects) > 25:
+                _log("INFO", f"... and {len(objects) - 25} more object(s)")
         except Exception as e:
             _log("WARN", f"{title} failed: {e}")
 

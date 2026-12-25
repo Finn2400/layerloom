@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import os
 import zipfile
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
+
+from layerloom.mesh_xml import count_entries, read_outline
 
 
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
@@ -46,34 +47,21 @@ def _find_model_xml_name(zf: zipfile.ZipFile) -> Optional[str]:
 
 
 def count_3mf_mesh_geometry(path: str | os.PathLike[str]) -> MeshGeometryCounts:
-    counts = {"objects": 0, "vertices": 0, "triangles": 0}
     with zipfile.ZipFile(path, "r") as zf:
         model_name = _find_model_xml_name(zf)
         if not model_name:
             return MeshGeometryCounts()
-        current: Optional[dict[str, Any]] = None
-        with zf.open(model_name, "r") as model_fp:
-            for event, elem in ET.iterparse(model_fp, events=("start", "end")):
-                tag = _strip_ns(elem.tag)
-                if event == "start" and tag == "object":
-                    current = {"type": (elem.get("type") or "").strip().lower(), "mesh": False, "v": 0, "t": 0}
-                elif event == "start" and tag == "mesh" and current is not None:
-                    current["mesh"] = True
-                elif event == "end" and current is not None:
-                    if tag == "vertex" and current["mesh"]:
-                        current["v"] += 1
-                    elif tag == "triangle" and current["mesh"]:
-                        current["t"] += 1
-                    elif tag == "object":
-                        obj_type = current["type"]
-                        if current["mesh"] and (not obj_type or obj_type == "model"):
-                            counts["objects"] += 1
-                            counts["vertices"] += int(current["v"])
-                            counts["triangles"] += int(current["t"])
-                        current = None
-                if event == "end":
-                    elem.clear()
-    return MeshGeometryCounts(**counts)
+        with zf.open(model_name) as stream:
+            root, lists = read_outline(stream, text=False)
+    objects = vertices = triangles = 0
+    for obj in root.findall(".//{*}object"):
+        mesh = obj.find("{*}mesh")
+        if mesh is None or (obj.get("type") or "model").strip().lower() != "model":
+            continue
+        objects += 1
+        vertices += count_entries(mesh.find("{*}vertices"), lists)
+        triangles += count_entries(mesh.find("{*}triangles"), lists)
+    return MeshGeometryCounts(objects, vertices, triangles)
 
 
 def repair_rejection_reason(before: MeshGeometryCounts, after: MeshGeometryCounts) -> Optional[str]:

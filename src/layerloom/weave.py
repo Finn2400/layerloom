@@ -47,6 +47,7 @@ from collections import Counter, defaultdict
 
 from layerloom.contour_options import ContourOptions, add_contour_arguments, contour_options_from_args
 from layerloom.ingest import read_parts
+from layerloom.mesh_xml import read_outline
 from layerloom.normalize_3mf_import import normalize_3mf_import
 from layerloom.strata import slice_interval, slice_repeating
 from layerloom.group_by_color import group_by_color, write_color_stls
@@ -127,7 +128,8 @@ def _read_model_root(path: str) -> ET.Element | None:
             model_name = _find_model_xml_name(zf)
             if not model_name:
                 return None
-            return ET.fromstring(zf.read(model_name))
+            with zf.open(model_name) as stream:
+                return read_outline(stream, text=False)[0]
     except Exception:
         return None
 

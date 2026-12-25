@@ -4,9 +4,9 @@
 LayerLoom v61
 -------------
 
-Qt single-window UI with v60 interaction/import behavior plus a streaming
-large-model preview path. Large normalized 3MFs still get a preview; v61 avoids
-the old full trimesh scene load and redundant identity transform materializing.
+Qt single-window UI with v60 interaction/import behavior. For large models the
+preview moves the parts already on screen instead of writing and reading a
+transformed copy after every change.
 """
 
 from __future__ import annotations
@@ -14,20 +14,10 @@ from __future__ import annotations
 import gc
 import importlib.util
 import os
-import re
-import struct
 import sys
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 import zipfile
-import xml.etree.ElementTree as ET
-
-try:
-    from layerloom.normalize_3mf_import import normalize_3mf_import, _is_layerloom_normalized
-    from layerloom.transform_3mf import _parse_tf_3mf
-except Exception:
-    from normalize_3mf_import import normalize_3mf_import, _is_layerloom_normalized
-    from transform_3mf import _parse_tf_3mf
 
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -44,14 +34,6 @@ PickedPart = _V60.PickedPart
 
 
 STREAMING_PREVIEW_MODEL_XML_MB = float(getattr(_V58, "GUI_STREAMING_MODEL_XML_MB", 128.0))
-
-
-class _StreamingObjectInfo:
-    def __init__(self, *, oid: str, name: str, vertex_count: int, triangle_count: int):
-        self.oid = oid
-        self.name = name
-        self.vertex_count = vertex_count
-        self.triangle_count = triangle_count
 
 
 def _model_xml_size_bytes(path: str) -> int:
@@ -72,21 +54,11 @@ def _streaming_threshold_bytes() -> float:
 class QtAssignColorsApp(_V60.QtAssignColorsApp):
     def __init__(self):
         self._preview_actor_oid_by_name: Dict[str, str] = {}
-        self._streaming_counts_by_oid: Dict[str, _StreamingObjectInfo] = {}
-        self._streaming_counts_path: Optional[str] = None
         self.streaming_preview_mode = False
         self.streaming_preview_reason = ""
         self._rotation_preview_base_matrix = None
         super().__init__()
         self.setWindowTitle("LayerLoom — Color Assigner v61")
-
-    def _process_qt_events(self) -> None:
-        try:
-            app = _V58.QtWidgets.QApplication.instance()
-            if app is not None:
-                app.processEvents()
-        except Exception:
-            pass
 
     def _normalize_incoming_3mf(self, path: str, title: str) -> str | None:
         t0 = time.perf_counter()
@@ -122,26 +94,11 @@ class QtAssignColorsApp(_V60.QtAssignColorsApp):
         self.streaming_preview_mode = bool(use_streaming_metadata)
         self.streaming_preview_reason = f"model XML {_V58._bytes_to_mb(model_bytes):.1f} MB"
 
-        root = None
-        summary = None
         try:
             t_xml = time.perf_counter()
-            if use_streaming_metadata:
-                summary, counts = self._read_streaming_summary_with_counts(source_file)
-                self._streaming_counts_by_oid = counts
-                self._streaming_counts_path = source_file
-                _V58._perf_log(
-                    "v61 reload xml streaming summary+counts",
-                    t_xml,
-                    extra=f"{os.path.basename(source_file)} objects={len(counts)}",
-                )
-            else:
-                self._streaming_counts_by_oid = {}
-                self._streaming_counts_path = None
-                with zipfile.ZipFile(source_file, "r") as zf:
-                    model_name = _V58._find_model_xml_name(zf)
-                    root = _V58._read_model_root(zf, model_name)
-                _V58._perf_log("v61 reload xml parse", t_xml, extra=os.path.basename(source_file))
+            with zipfile.ZipFile(source_file, "r") as zf:
+                root = _V58._read_model_root(zf, _V58._find_model_xml_name(zf))
+            _V58._perf_log("v61 reload xml", t_xml, extra=os.path.basename(source_file))
         except Exception as e:
             self._error("Open 3MF", str(e))
             return
@@ -149,27 +106,18 @@ class QtAssignColorsApp(_V60.QtAssignColorsApp):
         self.assignments = {}
         self._last_picked_oid = None
         self._preview_actor_oid_by_name = {}
-        if use_streaming_metadata:
-            self.oid_to_name = dict(summary["oid_to_name"])
-            source_hex_by_oid = dict(summary["source_hex_by_oid"])
-            stack_token_by_oid = dict(summary.get("stack_token_by_oid", {}))
-            import_name_by_oid = dict(summary.get("import_name_by_oid", {}))
-            ordered = list(summary["ordered"])
-            real_oids = set(summary["real_oids"])
-            model_objects = list(summary["model_objects"])
-        else:
-            self.oid_to_name = _V58._oid_to_name_map(root)
-            source_hex_by_oid = _V58._oid_to_source_hex_map(root)
-            stack_token_by_oid = _V58._oid_to_stack_token_map(root)
-            import_name_by_oid = _V58._oid_to_import_build_label_map(root)
-            ordered = _V58._build_items_order(root)
-            real_oids = _V58._mesh_oid_set(root)
-            model_objects = []
-            for obj in _V58._all_model_objects(root):
-                oid = obj.get("id")
-                if not oid or oid not in real_oids:
-                    continue
-                model_objects.append((oid, obj.get("name") or f"object_{oid}"))
+        self.oid_to_name = _V58._oid_to_name_map(root)
+        source_hex_by_oid = _V58._oid_to_source_hex_map(root)
+        stack_token_by_oid = _V58._oid_to_stack_token_map(root)
+        import_name_by_oid = _V58._oid_to_import_build_label_map(root)
+        ordered = _V58._build_items_order(root)
+        real_oids = _V58._mesh_oid_set(root)
+        model_objects = []
+        for obj in _V58._all_model_objects(root):
+            oid = obj.get("id")
+            if not oid or oid not in real_oids:
+                continue
+            model_objects.append((oid, obj.get("name") or f"object_{oid}"))
 
         self.oid_to_import_name = dict(import_name_by_oid)
         self.oid_to_display_name = _V58._build_preferred_display_name_map(
@@ -472,338 +420,6 @@ class QtAssignColorsApp(_V60.QtAssignColorsApp):
         self._build_or_rebuild_viewer()
         self._tint_viewer_from_assignments()
         gc.collect()
-
-    def _is_streaming_preview_candidate(self) -> Tuple[bool, str]:
-        if not self.current_file:
-            return False, ""
-        model_bytes = _model_xml_size_bytes(self.current_file)
-        if model_bytes < _streaming_threshold_bytes():
-            return False, ""
-        try:
-            if not _is_layerloom_normalized(self.current_file):
-                return False, "large non-normalized 3MF; using standard preview path"
-        except Exception:
-            return False, "could not verify normalized 3MF; using standard preview path"
-        return True, f"model XML {_V58._bytes_to_mb(model_bytes):.1f} MB"
-
-    def _ply_cache_signature_for_current_file(self):
-        try:
-            st = os.stat(self.current_file)
-            return (
-                "v61-stream-build-transform",
-                os.path.abspath(self.current_file),
-                int(st.st_size),
-                int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1_000_000_000))),
-                tuple(self._names_in_build_order),
-            )
-        except Exception:
-            return None
-
-    def _expected_cache_paths(self) -> List[str]:
-        return [os.path.join(self.temp_ply_dir, f"{name}.ply") for name in self._names_in_build_order]
-
-    def _export_ply_cache(self):
-        should_stream, reason = self._is_streaming_preview_candidate()
-        if not should_stream:
-            if reason:
-                _V58._log("INFO", f"[preview] {reason}")
-            return super()._export_ply_cache()
-
-        total_t0 = time.perf_counter()
-        cache_sig = self._ply_cache_signature_for_current_file()
-        if cache_sig and cache_sig == self._ply_cache_signature:
-            expected = self._expected_cache_paths()
-            if expected and all(os.path.exists(path) for path in expected):
-                _V58._log("INFO", f"[preview] reusing streaming PLY cache for {os.path.basename(self.current_file)}")
-                return
-
-        self._clear_ply_cache()
-        self._preview_actor_oid_by_name = {}
-        _V58._log("INFO", f"[preview] streaming normalized 3MF to PLY cache: {reason}")
-        self.status_bar.showMessage("Streaming large-model preview cache…", 5000)
-        self._process_qt_events()
-
-        try:
-            t_count = time.perf_counter()
-            if self._streaming_counts_path == self.current_file and self._streaming_counts_by_oid:
-                counts = dict(self._streaming_counts_by_oid)
-                _V58._perf_log("v61 preview streaming count pass", t_count, extra=f"reused objects={len(counts)}")
-            else:
-                counts = self._stream_normalized_object_counts(self.current_file)
-                _V58._perf_log("v61 preview streaming count pass", t_count, extra=f"objects={len(counts)}")
-            t_write = time.perf_counter()
-            exported_count = self._stream_normalized_objects_to_ply(self.current_file, counts)
-            _V58._perf_log("v61 preview streaming write pass", t_write, extra=f"ply_files={exported_count}")
-        except Exception as e:
-            _V58._log("ERROR", f"[preview] streaming PLY export failed: {e}")
-            self._error("Preview Cache", f"Streaming preview export failed:\n{e}")
-            return
-
-        if exported_count > 0:
-            self._ply_cache_signature = cache_sig
-            self.status_bar.showMessage(f"Streaming preview cache ready: {exported_count} part(s).", 5000)
-        else:
-            self._error("Preview Cache", "Streaming preview did not export any parts.")
-        _V58._perf_log("v61 preview cache export", total_t0, extra=f"ply_files={exported_count}")
-
-    def _read_streaming_summary_with_counts(
-        self,
-        path: str,
-    ) -> Tuple[Dict[str, object], Dict[str, _StreamingObjectInfo]]:
-        summary: Dict[str, object] = {
-            "oid_to_name": {},
-            "source_hex_by_oid": {},
-            "stack_token_by_oid": {},
-            "import_name_by_oid": {},
-            "ordered": [],
-            "real_oids": set(),
-            "model_objects": [],
-        }
-        counts: Dict[str, _StreamingObjectInfo] = {}
-        with zipfile.ZipFile(path, "r") as zf:
-            model_name = _V58._find_model_xml_name(zf)
-            if not model_name:
-                raise RuntimeError("No 3D/*.model found")
-            with zf.open(model_name, "r") as model_fp:
-                current_object = None
-                seen = 0
-                for event, elem in ET.iterparse(model_fp, events=("start", "end")):
-                    tag = _V58._strip_ns(elem.tag)
-                    if event == "start":
-                        if tag == "object":
-                            current_object = {
-                                "id": elem.get("id") or "",
-                                "name": elem.get("name") or "",
-                                "type": (elem.get("type") or "").strip().lower(),
-                                "has_mesh": False,
-                                "source_hex": None,
-                                "stack_token": None,
-                                "import_build_label": None,
-                                "vertices": 0,
-                                "triangles": 0,
-                            }
-                        elif tag == "mesh" and current_object is not None:
-                            current_object["has_mesh"] = True
-                        continue
-
-                    if tag == "metadata" and current_object is not None:
-                        key = _V58._metadata_key(elem.get("name"))
-                        text = (elem.text or "").strip()
-                        if key in ("Title", "Name") and text and not current_object["name"]:
-                            current_object["name"] = text
-                        elif key == "source_hex":
-                            hx = _V58._normalize_hex(text)
-                            if hx:
-                                current_object["source_hex"] = hx
-                        elif key == "stack_token":
-                            tok = text.lower()
-                            if tok:
-                                current_object["stack_token"] = tok
-                        elif key == "import_source_build_label":
-                            label = _V58._sanitize_part_label(text)
-                            if label:
-                                current_object["import_build_label"] = label
-                    elif current_object is not None and tag == "vertex":
-                        current_object["vertices"] += 1
-                    elif current_object is not None and tag == "triangle":
-                        current_object["triangles"] += 1
-                    elif tag == "item":
-                        oid = elem.get("objectid")
-                        if oid:
-                            summary["ordered"].append(oid)
-                    elif tag == "object" and current_object is not None:
-                        oid = str(current_object["id"] or "")
-                        obj_type = str(current_object["type"] or "")
-                        has_mesh = bool(current_object["has_mesh"])
-                        if oid and has_mesh and (not obj_type or obj_type == "model"):
-                            name = str(current_object["name"] or f"object_{oid}")
-                            summary["oid_to_name"][oid] = name
-                            summary["real_oids"].add(oid)
-                            summary["model_objects"].append((oid, name))
-                            counts[oid] = _StreamingObjectInfo(
-                                oid=oid,
-                                name=name,
-                                vertex_count=int(current_object.get("vertices") or 0),
-                                triangle_count=int(current_object.get("triangles") or 0),
-                            )
-                            hx = current_object.get("source_hex")
-                            if hx:
-                                summary["source_hex_by_oid"][oid] = hx
-                            tok = current_object.get("stack_token")
-                            if tok:
-                                summary["stack_token_by_oid"][oid] = tok
-                            import_name = current_object.get("import_build_label")
-                            if import_name:
-                                summary["import_name_by_oid"][oid] = str(import_name)
-                        current_object = None
-                    seen += 1
-                    if seen % 200000 == 0:
-                        self._process_qt_events()
-                    elem.clear()
-        return summary, counts
-
-    def _stream_normalized_object_counts(self, path: str) -> Dict[str, _StreamingObjectInfo]:
-        out: Dict[str, _StreamingObjectInfo] = {}
-        with zipfile.ZipFile(path, "r") as zf:
-            model_name = _V58._find_model_xml_name(zf)
-            if not model_name:
-                raise RuntimeError("No 3D/*.model found")
-            with zf.open(model_name, "r") as fp:
-                current = None
-                seen = 0
-                for event, elem in ET.iterparse(fp, events=("start", "end")):
-                    tag = _V58._strip_ns(elem.tag)
-                    if event == "start":
-                        if tag == "object":
-                            oid = elem.get("id") or ""
-                            current = {
-                                "oid": oid,
-                                "name": elem.get("name") or (f"object_{oid}" if oid else "object"),
-                                "has_mesh": False,
-                                "vertices": 0,
-                                "triangles": 0,
-                            }
-                        elif tag == "mesh" and current is not None:
-                            current["has_mesh"] = True
-                        continue
-
-                    if current is not None:
-                        if tag == "metadata":
-                            key = _V58._metadata_key(elem.get("name"))
-                            text = (elem.text or "").strip()
-                            if key in ("Title", "Name") and text:
-                                current["name"] = text
-                        elif tag == "vertex":
-                            current["vertices"] += 1
-                        elif tag == "triangle":
-                            current["triangles"] += 1
-                        elif tag == "object":
-                            oid = str(current.get("oid") or "")
-                            if oid and bool(current.get("has_mesh")):
-                                name = self.oid_to_name.get(oid, str(current.get("name") or f"object_{oid}"))
-                                out[oid] = _StreamingObjectInfo(
-                                    oid=oid,
-                                    name=name,
-                                    vertex_count=int(current.get("vertices") or 0),
-                                    triangle_count=int(current.get("triangles") or 0),
-                                )
-                            current = None
-                    seen += 1
-                    if seen % 200000 == 0:
-                        self._process_qt_events()
-                    elem.clear()
-        return out
-
-    def _stream_normalized_build_transforms(self, path: str) -> Dict[str, _V58.np.ndarray]:
-        out: Dict[str, _V58.np.ndarray] = {}
-        with zipfile.ZipFile(path, "r") as zf:
-            model_name = _V58._find_model_xml_name(zf)
-            if not model_name:
-                return out
-            with zf.open(model_name, "r") as fp:
-                seen = 0
-                for event, elem in ET.iterparse(fp, events=("end",)):
-                    tag = _V58._strip_ns(elem.tag)
-                    if tag == "item":
-                        oid = elem.get("objectid") or ""
-                        if oid and oid not in out:
-                            out[oid] = _parse_tf_3mf(elem.get("transform"))
-                    seen += 1
-                    if seen % 200000 == 0:
-                        self._process_qt_events()
-                    elem.clear()
-        return out
-
-    def _stream_normalized_objects_to_ply(
-        self,
-        path: str,
-        counts: Dict[str, _StreamingObjectInfo],
-    ) -> int:
-        target_oids = set(counts)
-        exported = 0
-        current_oid = ""
-        current_name = ""
-        current_file = None
-        current_info: Optional[_StreamingObjectInfo] = None
-        current_transform = _V58.np.eye(4, dtype=_V58.np.float64)
-        build_transforms = self._stream_normalized_build_transforms(path)
-        event_count = 0
-
-        def close_current() -> None:
-            nonlocal current_file
-            if current_file is not None:
-                current_file.close()
-                current_file = None
-
-        with zipfile.ZipFile(path, "r") as zf:
-            model_name = _V58._find_model_xml_name(zf)
-            if not model_name:
-                raise RuntimeError("No 3D/*.model found")
-            with zf.open(model_name, "r") as fp:
-                for event, elem in ET.iterparse(fp, events=("start", "end")):
-                    tag = _V58._strip_ns(elem.tag)
-                    if event == "start":
-                        if tag == "object":
-                            current_oid = elem.get("id") or ""
-                            current_info = counts.get(current_oid)
-                            current_name = current_info.name if current_info else (elem.get("name") or f"object_{current_oid}")
-                            current_transform = build_transforms.get(
-                                current_oid,
-                                _V58.np.eye(4, dtype=_V58.np.float64),
-                            )
-                            if current_info and current_oid in target_oids:
-                                ply_path = os.path.join(self.temp_ply_dir, f"{current_name}.ply")
-                                current_file = open(ply_path, "wb", buffering=1024 * 1024)
-                                header = (
-                                    "ply\n"
-                                    "format binary_little_endian 1.0\n"
-                                    f"element vertex {current_info.vertex_count}\n"
-                                    "property float x\n"
-                                    "property float y\n"
-                                    "property float z\n"
-                                    f"element face {current_info.triangle_count}\n"
-                                    "property list uchar int vertex_indices\n"
-                                    "end_header\n"
-                                )
-                                current_file.write(header.encode("ascii"))
-                        continue
-
-                    if current_file is not None:
-                        if tag == "vertex":
-                            x = float(elem.get("x") or 0.0)
-                            y = float(elem.get("y") or 0.0)
-                            z = float(elem.get("z") or 0.0)
-                            tx, ty, tz, _tw = current_transform @ _V58.np.array(
-                                [x, y, z, 1.0],
-                                dtype=_V58.np.float64,
-                            )
-                            current_file.write(struct.pack("<3f", float(tx), float(ty), float(tz)))
-                        elif tag == "triangle":
-                            a = int(elem.get("v1") or 0)
-                            b = int(elem.get("v2") or 0)
-                            c = int(elem.get("v3") or 0)
-                            current_file.write(struct.pack("<Biii", 3, a, b, c))
-                        elif tag == "object":
-                            close_current()
-                            if current_oid:
-                                self._preview_actor_oid_by_name[current_name] = current_oid
-                            exported += 1
-                            current_oid = ""
-                            current_name = ""
-                            current_info = None
-                            current_transform = _V58.np.eye(4, dtype=_V58.np.float64)
-                    elif tag == "object":
-                        current_oid = ""
-                        current_name = ""
-                        current_info = None
-                        current_transform = _V58.np.eye(4, dtype=_V58.np.float64)
-
-                    event_count += 1
-                    if event_count % 200000 == 0:
-                        self._process_qt_events()
-                    elem.clear()
-        close_current()
-        return exported
 
     def _resolve_picked_oid(self, picked) -> Optional[str]:
         candidates: List[str] = []
