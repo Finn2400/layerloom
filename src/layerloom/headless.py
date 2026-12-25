@@ -24,6 +24,7 @@ DEFAULT_FIT_BOX = (180.0, 180.0)
 DEFAULT_FIT_DIAGONAL_CAP = 200.0
 DEFAULT_LAYER_HEIGHT = 0.08
 DEFAULT_GLB_PALETTE = "CMY"
+UNCOLORED_TOKEN = "cmy"  # What LayerLoom weaves wherever a part names no recipe.
 
 
 @dataclass(frozen=True)
@@ -140,10 +141,9 @@ def import_glb_like_gui(
         manifest_out,
         "--color-levels",
         str(color_levels),
+        "--no-color-mode",
+        missing_color_mode,
     ])
-    if missing_color_mode == "error":
-        raise ValueError("--missing-color-mode=error is not supported by the GUI GLB splitter; use group or skip.")
-    split_cmd += ["--no-color-mode", missing_color_mode]
     _run_external_tool("glb-split", split_cmd, verbose=verbose)
 
     if not repair:
@@ -298,7 +298,10 @@ def run_headless(config: HeadlessConfig) -> HeadlessResult:
             print(f"[repair warning] {repair_warning}", file=sys.stderr)
 
         _log(config, "[headless] assigning LayerLoom palette tokens")
-        assign_palette_to_3mf(current_3mf, assigned_3mf, palette=config.palette)
+        assigned = assign_palette_to_3mf(current_3mf, assigned_3mf, palette=config.palette, uncolored_token=UNCOLORED_TOKEN)
+        if assigned.uncolored_count:
+            print(f"[color warning] Part of this model has no color. It is woven with the default recipe, {UNCOLORED_TOKEN}.",
+                  file=sys.stderr)
 
         _log(config, f"[headless] choosing orientation ({config.orientation_quality})")
         orientation = choose_orientation_for_3mf(assigned_3mf, quality=config.orientation_quality)
@@ -371,7 +374,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["auto", "off", "c", "m", "y", "k", "w", "n", "o", "v", "g"],
         help="Make the first weave layer one color: auto, off, or a filament token",
     )
-    parser.add_argument("--missing-color-mode", choices=["error", "skip", "group"], default="group")
+    parser.add_argument(
+        "--missing-color-mode",
+        choices=["error", "skip", "group"],
+        default="group",
+        help="Geometry with neither vertex colors nor a material: stop, leave it out, or weave it with the default recipe (group)",
+    )
     parser.add_argument("-v", "--verbose", action="store_true")
     add_contour_arguments(parser)
     return parser

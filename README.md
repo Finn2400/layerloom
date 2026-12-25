@@ -146,8 +146,11 @@ uv run --no-sync layerloom-headless protein.glb
 uv run --no-sync layerloom-headless protein.glb --output ~/Downloads/protein_woven.3mf --orientation-quality thorough
 ```
 
+Vertex colors and plain material colors are read. Models colored by texture
+images need the LayerLoom window, which reads textures.
+
 By default, `layerloom-headless` imports up to about 20 GLB color groups, matches
-them to the `Normal` palette, safely attempts mesh repair, searches for a
+them to the `CMY` palette, safely attempts mesh repair, searches for a
 support-saving orientation, fits the footprint into a 180 x 180 mm box, weaves at
 0.08 mm, and writes the final woven 3MF to `~/Downloads`.
 

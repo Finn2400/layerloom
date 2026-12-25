@@ -32,6 +32,9 @@ TYPE_TO_COMPS = {
 
 TRIANGLES = 4
 LAYERLOOM_META_NS = "https://layerloom.dev/source-color/1"
+NO_COLOR = "Part of this model has no color: neither vertex colors nor a material."
+UNREAD_COLOR = ("Part of this model takes its color from a texture image or a material extension, which this command "
+                "cannot read. Import the model in the LayerLoom window, or save its colors as vertex colors first.")
 
 
 @dataclass(frozen=True)
@@ -215,20 +218,20 @@ def _face_color_key(face_vertex_colors: np.ndarray, color_levels: int) -> tuple[
     return tuple(np.round(avg * (color_levels - 1)).astype(int).tolist())
 
 
-def _material_rgb(gltf: Any, material_index: Optional[int]) -> Optional[np.ndarray]:
-    if material_index is None:
-        return None
+def _material_color(gltf: Any, material_index: Optional[int]) -> tuple[np.ndarray, Optional[str]]:
+    """A material's base color in linear light, and what is missing if that is not the whole color.
+
+    glTF multiplies this color with vertex colors. White, its default, leaves them as they are.
+    """
     materials = gltf.materials or []
-    if material_index < 0 or material_index >= len(materials):
-        return None
-    pbr = getattr(materials[material_index], "pbrMetallicRoughness", None)
-    factor = getattr(pbr, "baseColorFactor", None) if pbr is not None else None
-    if factor is None:
-        return None
-    rgb = np.asarray(factor[:3], dtype=np.float64)
-    if rgb.size != 3:
-        return None
-    return np.clip(rgb, 0.0, 1.0)
+    if material_index is None or not 0 <= material_index < len(materials):
+        return np.ones(3), NO_COLOR
+    material = materials[material_index]
+    pbr = material.pbrMetallicRoughness
+    factor = getattr(pbr, "baseColorFactor", None)
+    unread = (getattr(pbr, "baseColorTexture", None) is not None
+              or "KHR_materials_pbrSpecularGlossiness" in (material.extensions or {}))
+    return np.ones(3) if factor is None else np.asarray(factor[:3], dtype=np.float64), UNREAD_COLOR if unread else None
 
 
 def _summarize_group_color(
@@ -315,7 +318,12 @@ def import_glb_to_3mf(
     missing_color_mode: str = "error",
     verbose: bool = False,
 ) -> GlbImportResult:
-    """Convert GLB/GLTF scene geometry into one source-color 3MF object per color group."""
+    """Convert GLB/GLTF scene geometry into one source-color 3MF object per color group.
+
+    ``missing_color_mode`` decides about geometry without any color: ``error`` stops, ``skip`` leaves
+    it out and ``group`` puts it in one ``no_color`` part. Colors that exist but cannot be read stop
+    the import unless they are skipped.
+    """
     lib3mf, _GLTF2 = _require_glb_deps()
     if missing_color_mode not in {"error", "skip", "group"}:
         raise ValueError("missing_color_mode must be one of: error, skip, group")
@@ -367,30 +375,28 @@ def import_glb_to_3mf(
                 if raw.size % 3 != 0:
                     raise RuntimeError("Primitive index buffer length is not divisible by 3.")
                 idx = raw.reshape(-1, 3)
+            if np.linalg.det(transform[:3, :3]) < 0:
+                idx = idx[:, ::-1]  # A mirrored node turns its triangles inside out.
 
             color_idx = getattr(attrs, "COLOR_0", None)
             local_groups: dict[tuple[Any, ...], list[np.ndarray]] = {}
             color_array: Optional[np.ndarray] = None
             material_rgb = None
+            base_color, missing = _material_color(gltf, prim.material)
 
             if color_idx is not None:
-                color_array = linear_rgb_to_srgb(_read_accessor(gltf, color_idx).astype(np.float32)[:, :3])
+                color_array = linear_rgb_to_srgb(_read_accessor(gltf, color_idx).astype(np.float32)[:, :3] * base_color)
                 for face in idx:
                     local_groups.setdefault(_face_color_key(color_array[face], color_levels), []).append(face)
+            elif missing is None:
+                material_rgb = linear_rgb_to_srgb(base_color)
+                local_groups[("material", rgb01_to_hex(material_rgb))] = list(idx)
+            elif missing_color_mode == "skip":
+                continue
+            elif missing_color_mode == "error" or missing == UNREAD_COLOR:
+                raise RuntimeError(missing)
             else:
-                material_rgb = _material_rgb(gltf, prim.material)
-                if material_rgb is not None:
-                    mat_hex = rgb01_to_hex(material_rgb)
-                    local_groups[("material", mat_hex)] = [face for face in idx]
-                elif missing_color_mode == "error":
-                    raise RuntimeError(
-                        "GLB primitive has neither COLOR_0 vertex colors nor material baseColorFactor. "
-                        "Pass --missing-color-mode skip or group to override."
-                    )
-                elif missing_color_mode == "skip":
-                    continue
-                else:
-                    local_groups[("no_color",)] = [face for face in idx]
+                local_groups[("no_color",)] = list(idx)
 
             if verbose:
                 print(

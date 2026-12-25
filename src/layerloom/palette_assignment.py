@@ -47,6 +47,7 @@ class PaletteAssignmentResult:
     output_3mf: str
     assignments: dict[str, dict[str, str]]
     matched_count: int
+    uncolored_count: int = 0
 
 
 def _sort_by_hue(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -281,8 +282,14 @@ def assign_palette_to_3mf(
     output_3mf: str,
     *,
     palette: str = "Normal",
+    uncolored_token: Optional[str] = None,
 ) -> PaletteAssignmentResult:
+    """Give every part the palette recipe nearest to its color.
+
+    Parts without a color get ``uncolored_token``. Without that token they are an error.
+    """
     entries = load_palette_entries(palette)
+    uncolored_count = 0
     source = collect_source_metadata(input_3mf)
     assignments: dict[str, dict[str, str]] = {}
     name_updates: dict[str, str] = {}
@@ -300,6 +307,9 @@ def assign_palette_to_3mf(
         matched_source_hex = source_hex
         if entry is None and source_hex:
             entry = nearest_palette_entry(entries, source_hex)
+        if entry is None and uncolored_token:
+            entry = _exact_entry_by_token(entries, uncolored_token) or {"token": uncolored_token}
+            uncolored_count += 1
         if entry is None:
             raise RuntimeError(f"Could not assign a palette token to object {oid} ({name!r}); no stack_token or source_hex match.")
 
@@ -329,4 +339,4 @@ def assign_palette_to_3mf(
         name_updates=name_updates,
         metadata_updates=metadata_updates,
     )
-    return PaletteAssignmentResult(os.path.abspath(output_3mf), assignments, len(assignments))
+    return PaletteAssignmentResult(os.path.abspath(output_3mf), assignments, len(assignments), uncolored_count)

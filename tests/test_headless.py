@@ -186,7 +186,86 @@ def test_glb_import_reads_vertex_color_and_material_fallback(tmp_path):
     _write_triangle_glb(material_glb, material_rgb=(0.2, 0.4, 0.6))
     import_glb_to_3mf(str(material_glb), str(material_3mf), manifest_out=str(material_manifest), target_colors=8, scale=1.0)
     data = json.loads(material_manifest.read_text())
-    assert data["objects"][0]["source_hex"] == "#336699"
+    # glTF stores material colors as linear light, like vertex colors.
+    assert data["objects"][0]["source_hex"] == "#7caacb"
+
+
+def _write_scene(path: Path, *parts) -> Path:
+    """Boxes of 10 mm side by side: (material color, texture, vertex color, mirrored) each."""
+    trimesh = pytest.importorskip("trimesh")
+    from PIL import Image
+    from trimesh.visual.material import PBRMaterial
+
+    scene = trimesh.Scene()
+    for number, (material, texture, vertex, mirrored) in enumerate(parts):
+        box = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
+        rgba = None if vertex is None else np.tile([*(round(255 * value) for value in vertex), 255], (len(box.vertices), 1)).astype(np.uint8)
+        if material is not None or texture:
+            picture = Image.new("RGB", (4, 4), (0, 128, 255)) if texture else None
+            box.visual = trimesh.visual.TextureVisuals(
+                uv=np.zeros((len(box.vertices), 2)),
+                material=PBRMaterial(baseColorFactor=[*(material or (1.0, 1.0, 1.0)), 1.0], baseColorTexture=picture))
+            if vertex is not None:
+                box.visual.vertex_attributes["color"] = rgba
+        elif vertex is not None:
+            box.visual.vertex_colors = rgba
+        placed = np.diag([-1.0 if mirrored else 1.0, 1.0, 1.0, 1.0])
+        placed[0, 3] = 20.0 * number
+        scene.add_geometry(box, transform=placed)
+    path.write_bytes(scene.export(file_type="glb"))
+    return path
+
+
+def _split(source: Path, mode: str, *, levels: int = 3) -> dict[str, float]:
+    """Volume of every part the glb-split command writes, by its source color or kind."""
+    trimesh = pytest.importorskip("trimesh")
+    from layerloom import worker
+    from layerloom.ingest import read_parts
+
+    target = source.with_suffix(".3mf")
+    code = worker.main(["glb-split", str(source), "--out", str(target), "--scale", "1", "--color-levels", str(levels),
+                        "--no-color-mode", mode])
+    assert code == 0
+    records = {row["name"]: row["source_hex"] or row["source_kind"]
+               for row in json.loads(target.with_suffix(".colors.json").read_text())["objects"]}
+    volumes = {}
+    for name, mesh in read_parts([str(target)]):
+        corners = np.asarray(mesh.vertices)[np.asarray(mesh.faces)]
+        volumes[records[name]] = round(float(np.einsum("ij,ij->", corners[:, 0], np.cross(corners[:, 1], corners[:, 2])) / 6), 3)
+    return volumes
+
+
+RED, BLUE = (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)
+
+
+def test_glb_split_reads_plain_materials_and_mirrored_parts(tmp_path):
+    pytest.importorskip("lib3mf")
+    source = _write_scene(tmp_path / "plain.glb", (RED, False, None, False), (BLUE, False, None, True), (RED, False, None, True))
+    assert _split(source, "error") == {"#ff0000": 2000.0, "#0000ff": 1000.0}
+
+
+def test_glb_split_multiplies_vertex_colors_with_the_material(tmp_path):
+    pytest.importorskip("lib3mf")
+    source = _write_scene(tmp_path / "both.glb", ((1.0, 0.0, 1.0), False, (1.0, 1.0, 0.0), False))
+    assert _split(source, "error") == {"#ff0000": 1000.0}
+
+
+def test_glb_split_missing_color_modes(tmp_path):
+    pytest.importorskip("lib3mf")
+    source = _write_scene(tmp_path / "bare.glb", (RED, False, None, False), (None, False, None, False))
+    assert _split(source, "group") == {"#ff0000": 1000.0, "no_color": 1000.0}
+    assert _split(source, "skip") == {"#ff0000": 1000.0}
+    with pytest.raises(SystemExit, match="neither vertex colors nor a material"):
+        _split(source, "error")
+
+
+def test_glb_split_does_not_guess_the_color_of_a_texture(tmp_path):
+    pytest.importorskip("lib3mf")
+    source = _write_scene(tmp_path / "textured.glb", (RED, False, None, False), (None, True, None, False))
+    assert _split(source, "skip") == {"#ff0000": 1000.0}
+    for mode in ("group", "error"):
+        with pytest.raises(SystemExit, match="texture image"):
+            _split(source, mode)
 
 
 def test_glb_vertex_colors_are_converted_from_linear_to_srgb():
@@ -337,3 +416,35 @@ def test_headless_pipeline_tiny_glb_without_optional_repair(tmp_path):
         )
     )
     assert Path(result.output_path).exists()
+
+
+def test_headless_weaves_plain_materials_and_uncolored_geometry(tmp_path, capsys):
+    pytest.importorskip("lib3mf")
+    from layerloom.headless import HeadlessConfig, main, run_headless
+    from layerloom.ingest import read_parts
+
+    settings = dict(overwrite=True, orientation_quality="none", repair=False, layer_height=0.5, fit_box=None, max_dim=30.0)
+    plain = _write_scene(tmp_path / "plain.glb", ((0.0, 0.8, 0.8), False, None, False), ((0.9, 0.8, 0.0), False, None, False))
+    result = run_headless(HeadlessConfig(input_path=str(plain), output=str(tmp_path / "plain.3mf"), **settings))
+    assert sum(mesh.volume for _name, mesh in read_parts([result.output_path])) == pytest.approx(2000.0, rel=1e-3)
+    assert "color warning" not in capsys.readouterr().err
+
+    bare = _write_scene(tmp_path / "bare.glb", (None, False, None, False))
+    result = run_headless(HeadlessConfig(input_path=str(bare), output=str(tmp_path / "bare.3mf"), **settings))
+    assert len(read_parts([result.output_path])) == 3
+    assert "default recipe, cmy" in capsys.readouterr().err
+
+    assert main([str(bare), "--output", str(tmp_path / "stop.3mf"), "--missing-color-mode", "error"]) == 1
+    assert "neither vertex colors nor a material" in capsys.readouterr().err
+    assert not (tmp_path / "stop.3mf").exists()
+
+
+def test_python_dash_m_layerloom_opens_the_window(monkeypatch):
+    import runpy
+
+    from layerloom import gui_app
+
+    monkeypatch.setattr(gui_app, "main", lambda: 5)
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_module("layerloom", run_name="__main__")
+    assert stopped.value.code == 5

@@ -2,7 +2,7 @@
 
 This produces color regions for inspection, not closed material volumes. The
 manifest explicitly records regions which cannot safely enter legacy weaving.
-The older public glb-split command remains unchanged.
+The older public glb-split command stays available for headless use.
 """
 from __future__ import annotations
 import argparse
