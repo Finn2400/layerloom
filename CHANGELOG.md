@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+Fixed:
+
+- Keeps the color of each part inside that part. Where parts touch, the first one no longer colors half a millimeter of its neighbor; where they overlap slightly, the later part wins, as in slicers.
+- Cuts out negative parts and leaves out modifiers and support shapes, as slicers do, and says so in a note. Headless weaving used to print them as solid parts.
+- Keeps a finished export when the old file is open in another program: it retries, then saves under a new name beside it.
+- Stands GLB models upright in Paint, as in Arrange.
+- Picks only the part under the pointer. Escape and right-click undo a rotation in progress.
+- Shows parts in the 3D preview whatever characters their names contain.
+- Reads plain material colors of GLB files in `layerloom-headless`, and leaves out GLB triangles without an area instead of refusing the file.
+- Limits manifold3d to versions below 4, which lack a function that every painted export needs.
+- Writes woven files with exact points; layer heights are no longer rounded to 32 bits.
+
+Faster, with less memory:
+
+- Painted export: cutting layers takes a third to a fourteenth of the time, and small exports no longer wait for their search code to be compiled again.
+- Weaving by layers: about four times faster, with a sixth to a half of the memory.
+- Opening, converting, placing and saving 3MF files: three to eight times faster.
+- Importing colored GLB models: two to three times faster in the window and more in `layerloom-headless`. The largest model now depends on the memory of the computer.
+- Turning off Rotate, Move and Place on Plate for large files starts at about 30 million triangles.
+
+For developers:
+
+- `pytest` runs all test folders, and the CI looks for mistakes with Ruff.
+- Removes the old Tk window and other code that nothing used; `legacy/` keeps the first command-line programs and two older windows.
+
 ## 0.6.4a4 - unreleased
 
 - Opens Arrange by default, with the full build plate and pixelated Benchy artwork visible.
