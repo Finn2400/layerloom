@@ -267,6 +267,27 @@ def test_glb_split_does_not_guess_the_color_of_a_texture(tmp_path):
             _split(source, mode)
 
 
+def test_glb_split_leaves_out_triangles_without_area(tmp_path):
+    trimesh = pytest.importorskip("trimesh")
+    box = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
+    faces = np.vstack((box.faces, [[0, 0, 1], [2, 5, 2]]))
+    mesh = trimesh.Trimesh(box.vertices, faces, process=False)
+    mesh.visual.vertex_colors = np.tile([0, 255, 255, 255], (len(box.vertices), 1)).astype(np.uint8)
+    source = tmp_path / "collapsed.glb"
+    source.write_bytes(trimesh.Scene(mesh).export(file_type="glb"))
+    assert _split(source, "error") == {"#00ffff": 1000.0}
+
+
+def test_glb_import_groups_colors_by_level():
+    from layerloom.glb_import import _faces_by_color
+
+    colors = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.9, 0.1, 0.0], [0.45, 0.55, 0.5], [0.02, 0.0, 0.04]])
+    groups = _faces_by_color(np.arange(15).reshape(5, 3), np.repeat(colors, 3, axis=0), 3)
+    # With three levels a channel is 0, 0.5 or 1; every group keeps its triangles in file order.
+    assert {key: faces.tolist() for key, faces in groups.items()} == {
+        (0, 0, 0): [[0, 1, 2], [12, 13, 14]], (2, 0, 0): [[3, 4, 5], [6, 7, 8]], (1, 1, 1): [[9, 10, 11]]}
+
+
 def test_glb_vertex_colors_are_converted_from_linear_to_srgb():
     from layerloom.glb_import import linear_rgb_to_srgb
 

@@ -114,3 +114,19 @@ def test_glb_material_and_vertex_colors_survive_mesh_copy(tmp_path):
     result=import_model(src,tmp_path/'out.3mf',tmp_path/'out.json')
     assert {x['source_hex'] for x in result['objects']} == {'#00ffff','#ff00ff'}
     assert not result['geometry_issues']
+
+
+def test_triangles_without_area_are_left_out(tmp_path):
+    # Simplified models often keep a few triangles whose corners have run together.
+    box = trimesh.creation.box(extents=[.008, .006, .004])
+    faces = np.vstack((box.faces, [[0, 0, 1], [2, 5, 2]]))
+    mesh = trimesh.Trimesh(box.vertices, faces, process=False)
+    mesh.visual.vertex_colors = np.tile([0, 255, 255, 255], (len(box.vertices), 1))
+    src = tmp_path/'collapsed.glb'; src.write_bytes(trimesh.Scene(mesh).export(file_type='glb'))
+    result = import_model(src, tmp_path/'out.3mf', tmp_path/'out.json')
+    assert (result['input_triangles'], result['collapsed_triangles']) == (14, 2)
+    assert result['geometry_issues'] == []
+    assert [x['triangle_count'] for x in result['objects']] == [12]
+    np.testing.assert_allclose(result['dimensions_mm'], [8, 4, 6], atol=1e-5)
+    part, = load_paint_document(tmp_path/'out.3mf').meshes
+    assert part.faces.shape == (12, 3)

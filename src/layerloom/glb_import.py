@@ -133,10 +133,29 @@ def linear_rgb_to_srgb(rgb: np.ndarray) -> np.ndarray:
 
 
 def _compact(vertices: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    used = np.unique(faces.reshape(-1))
-    remap = -np.ones(vertices.shape[0], dtype=np.int64)
-    remap[used] = np.arange(len(used), dtype=np.int64)
-    return vertices[used], remap[faces]
+    used, corners = np.unique(faces, return_inverse=True)
+    return vertices[used], corners.reshape(-1, 3)
+
+
+def without_collapsed_triangles(faces: np.ndarray) -> np.ndarray:
+    """Leave out triangles that use a corner twice. They have no area, and 3MF does not allow them.
+
+    Simplified and compressed models often contain some. Their neighbors already meet without them.
+    """
+    a, b, c = faces.T
+    return faces[(a != b) & (b != c) & (c != a)]
+
+
+def add_mesh_object(model: Any, name: str, vertices: np.ndarray, faces: np.ndarray) -> Any:
+    """Add a mesh to a lib3mf model. Whole arrays are far faster than one call for every point."""
+    import lib3mf  # type: ignore
+    points = np.ascontiguousarray(vertices, dtype=np.float32)
+    triangles = np.ascontiguousarray(faces, dtype=np.uint32)
+    obj = model.AddMeshObject()
+    obj.SetName(name)
+    obj.SetGeometry((lib3mf.Position * len(points)).from_buffer_copy(points),
+                    (lib3mf.Triangle * len(triangles)).from_buffer_copy(triangles))
+    return obj
 
 
 def _implicit_triangle_indices(n_verts: int) -> Optional[np.ndarray]:
@@ -213,9 +232,14 @@ def rgb01_to_hex(rgb: Sequence[float]) -> str:
     return "#{:02x}{:02x}{:02x}".format(*[int(round(float(c) * 255.0)) for c in rgb_arr])
 
 
-def _face_color_key(face_vertex_colors: np.ndarray, color_levels: int) -> tuple[int, int, int]:
-    avg = np.clip(np.mean(face_vertex_colors[:, :3], axis=0), 0.0, 1.0)
-    return tuple(np.round(avg * (color_levels - 1)).astype(int).tolist())
+def _faces_by_color(faces: np.ndarray, colors: np.ndarray, color_levels: int) -> dict[tuple[int, ...], np.ndarray]:
+    """Split triangles by their average vertex color, rounded to ``color_levels`` steps per channel."""
+    average = np.clip(np.mean(colors[faces][:, :, :3], axis=1), 0.0, 1.0)
+    steps = np.round(average * (color_levels - 1)).astype(np.int64)
+    number = (steps[:, 0] * color_levels + steps[:, 1]) * color_levels + steps[:, 2]
+    order = np.argsort(number, kind="stable")
+    starts = np.flatnonzero(np.diff(number[order], prepend=-1))
+    return {tuple(steps[group[0]].tolist()): faces[group] for group in np.split(order, starts[1:]) if len(group)}
 
 
 def _material_color(gltf: Any, material_index: Optional[int]) -> tuple[np.ndarray, Optional[str]]:
@@ -377,26 +401,28 @@ def import_glb_to_3mf(
                 idx = raw.reshape(-1, 3)
             if np.linalg.det(transform[:3, :3]) < 0:
                 idx = idx[:, ::-1]  # A mirrored node turns its triangles inside out.
+            idx = without_collapsed_triangles(idx)
+            if not len(idx):
+                continue
 
             color_idx = getattr(attrs, "COLOR_0", None)
-            local_groups: dict[tuple[Any, ...], list[np.ndarray]] = {}
+            local_groups: dict[tuple[Any, ...], np.ndarray] = {}
             color_array: Optional[np.ndarray] = None
             material_rgb = None
             base_color, missing = _material_color(gltf, prim.material)
 
             if color_idx is not None:
                 color_array = linear_rgb_to_srgb(_read_accessor(gltf, color_idx).astype(np.float32)[:, :3] * base_color)
-                for face in idx:
-                    local_groups.setdefault(_face_color_key(color_array[face], color_levels), []).append(face)
+                local_groups.update(_faces_by_color(idx, color_array, color_levels))
             elif missing is None:
                 material_rgb = linear_rgb_to_srgb(base_color)
-                local_groups[("material", rgb01_to_hex(material_rgb))] = list(idx)
+                local_groups[("material", rgb01_to_hex(material_rgb))] = idx
             elif missing_color_mode == "skip":
                 continue
             elif missing_color_mode == "error" or missing == UNREAD_COLOR:
                 raise RuntimeError(missing)
             else:
-                local_groups[("no_color",)] = list(idx)
+                local_groups[("no_color",)] = idx
 
             if verbose:
                 print(
@@ -404,8 +430,7 @@ def import_glb_to_3mf(
                     f"{len(local_groups)} local groups"
                 )
 
-            for key, faces_list in local_groups.items():
-                faces = np.asarray(faces_list, dtype=np.int64)
+            for key, faces in local_groups.items():
                 verts2, faces2 = _compact(pos_world, faces)
                 global_groups.setdefault(key, []).append((verts2, faces2))
                 if color_array is not None:
@@ -450,22 +475,8 @@ def import_glb_to_3mf(
         avg_rgb = _stats_rgb(global_stats.get(key))
         avg_hex = rgb01_to_hex(avg_rgb) if avg_rgb is not None else None
         name = f"color_{_safe_key_string(key)}"
-        obj = model.AddMeshObject()
-        obj.SetName(name)
+        obj = add_mesh_object(model, name, verts, faces)
         _add_layerloom_metadata(obj, group_key=key, color_levels=color_levels, avg_rgb=avg_rgb)
-
-        for v in verts:
-            p = lib3mf.Position()
-            p.Coordinates[0] = float(v[0])
-            p.Coordinates[1] = float(v[1])
-            p.Coordinates[2] = float(v[2])
-            obj.AddVertex(p)
-        for face in faces:
-            tri = lib3mf.Triangle()
-            tri.Indices[0] = int(face[0])
-            tri.Indices[1] = int(face[1])
-            tri.Indices[2] = int(face[2])
-            obj.AddTriangle(tri)
         model.AddBuildItem(obj, wrapper.GetIdentityTransform())
         manifest["objects"].append(
             {

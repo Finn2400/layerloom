@@ -15,7 +15,8 @@ import trimesh
 from scipy.cluster.vq import kmeans2
 from scipy.spatial import cKDTree
 
-from .glb_import import _add_layerloom_metadata, linear_rgb_to_srgb, rgb01_to_hex
+from .glb_import import (_add_layerloom_metadata, add_mesh_object, linear_rgb_to_srgb, rgb01_to_hex,
+                         without_collapsed_triangles)
 from .paint_io import gltf_up_to_z
 
 
@@ -190,25 +191,21 @@ def import_model(source, output, manifest_path, settings=ImportSettings()):
     wrapper = lib3mf.get_wrapper(); model = wrapper.CreateModel()
     manifest = {'settings': asdict(settings), 'objects': [], 'input_triangles': total,
                 'sampled_triangles': len(tri), 'refinement_depths': depths,
-                'dimensions_mm': np.ptp(tri.reshape(-1, 3), axis=0).tolist(), 'geometry_issues': []}
+                'dimensions_mm': np.ptp(tri.reshape(-1, 3), axis=0).tolist(), 'geometry_issues': [],
+                'collapsed_triangles': 0}
     for group in np.unique(groups):
         t = tri[groups == group]
         vertices, inv = np.unique(t.reshape(-1, 3), axis=0, return_inverse=True)
-        faces = inv.reshape(-1, 3)
+        faces = without_collapsed_triangles(inv.reshape(-1, 3))
+        manifest['collapsed_triangles'] += len(t) - len(faces)
+        if not len(faces):
+            continue
         mesh = trimesh.Trimesh(vertices, faces, process=False)
         label = f'color_{int(group):03d}'
         if not mesh.is_volume:
             manifest['geometry_issues'].append(label)
-        obj = model.AddMeshObject(); obj.SetName(label)
+        obj = add_mesh_object(model, label, vertices, faces)
         _add_layerloom_metadata(obj, group_key=(int(group),), color_levels=settings.colors, avg_rgb=centers[group])
-        for v in vertices:
-            pos = lib3mf.Position()
-            for axis in range(3): pos.Coordinates[axis] = float(v[axis])
-            obj.AddVertex(pos)
-        for f in faces:
-            face = lib3mf.Triangle()
-            for axis in range(3): face.Indices[axis] = int(f[axis])
-            obj.AddTriangle(face)
         model.AddBuildItem(obj, wrapper.GetIdentityTransform())
         manifest['objects'].append({'name': label, 'source_hex': rgb01_to_hex(centers[group]),
                                     'triangle_count': len(faces), 'closed_volume': bool(mesh.is_volume)})
