@@ -2,7 +2,18 @@ import numpy as np
 import pytest
 import trimesh
 
-from layerloom.paint_sub_layer import prepare_sub_layer_mesh
+from layerloom.paint_sub_layer import decimal9, prepare_sub_layer_mesh
+
+
+def test_decimal9_matches_written_and_reread_text():
+    rng=np.random.default_rng(9)
+    steps=rng.integers(-10**12,10**12,4000)
+    values=np.concatenate([rng.uniform(-200,200,4000),rng.normal(size=4000)*1e-8,steps*1e-9,
+                           (steps+.5)*1e-9,np.nextafter((steps+.5)*1e-9,np.inf),
+                           [0.,-0.,5e-10,-5e-10,1.5e-9,123456789.0123456789,1e17,-3e22]])
+    expected=np.array([float(f'{value:.9f}') for value in values.tolist()])
+    assert np.array_equal(decimal9(values),expected)
+    assert decimal9(values[:9000].reshape(-1,3)).shape==(3000,3)
 
 
 def test_tiny_solid_is_retained_with_exact_topology_and_shared_translation():

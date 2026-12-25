@@ -6,10 +6,41 @@ mf = pytest.importorskip("manifold3d")
 shapely = pytest.importorskip("shapely")
 if not hasattr(shapely, "constrained_delaunay_triangles"):
     pytest.skip("GEOS constrained triangulation is required", allow_module_level=True)
+import trimesh
 from shapely.geometry import Polygon, box
+from layerloom import surface_field_weave
 from layerloom.surface_field_weave import (
-    extrude_profile, field_regions, mesh_defects, planar_region,
+    equal_points, extrude_profile, field_regions, mesh_defects, planar_region,
 )
+
+
+@pytest.mark.parametrize("same_hash", [False, True])
+def test_equal_points_share_a_number(monkeypatch, same_hash):
+    if same_hash:  # Even if every point had the same hash, only equal points may match.
+        monkeypatch.setattr(surface_field_weave, "_POINT_HASH", np.zeros(3, dtype=np.uint64))
+    points = np.random.default_rng(4).integers(-3, 4, (400, 3)).astype(np.float32) * np.float32(.1)
+    points[:2] = (0., 0., 0.), (-0., 0., -0.)
+    ids = equal_points(points)
+    assert np.array_equal(ids[:, None] == ids, (points[:, None] == points).all(axis=2))
+    assert len(np.unique(equal_points(np.arange(30).reshape(-1, 3)))) == 10
+
+
+def test_mesh_defects_counts_every_kind():
+    def counts(vertices, faces, **placed):
+        found = mesh_defects(trimesh.Trimesh(vertices, faces, process=False), **placed)
+        return tuple(found[key] for key in ("zero_area_triangles", "duplicate_faces", "nonmanifold_edges",
+                                            "not_closed_oriented_volume"))
+    solid = trimesh.creation.box((2, 2, 2))
+    vertices, faces = solid.vertices.copy(), solid.faces.copy()
+    assert counts(vertices, faces) == (0, 0, 0, 0)
+    assert counts(vertices, np.vstack((faces, faces[0]))) == (0, 1, 3, 1)
+    assert counts(vertices, faces[1:]) == (0, 0, 3, 1)
+    # Neighboring triangles may each bring their own copy of a corner.
+    assert counts(vertices[faces].reshape(-1, 3), np.arange(36).reshape(-1, 3))[:3] == (0, 0, 0)
+    # Two corners that are distinct here, but the same in a slicer's coordinates.
+    thin = trimesh.creation.box((2, 2, 2e-6))
+    assert counts(thin.vertices, thin.faces) == (0, 0, 0, 0)
+    assert counts(thin.vertices, thin.faces, translation=(0, 0, 128))[:3] == (8, 0, 4)
 
 
 def test_closed_caps_preserve_holes_at_export_precision():

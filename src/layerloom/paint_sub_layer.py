@@ -5,7 +5,7 @@ import numpy as np
 import trimesh
 
 from .paint_repair import _precision_regularize
-from .surface_field_weave import mesh_defects
+from .surface_field_weave import stored_defects
 
 
 def _signed_volume(vertices, faces):
@@ -14,14 +14,27 @@ def _signed_volume(vertices, faces):
     return float(np.einsum('ij,ij->i',tri[:,0],np.cross(tri[:,1],tri[:,2])).sum()/6.)
 
 
+def decimal9(values):
+    """``float(f'{value:.9f}')`` of every value, without formatting each one.
+
+    Dividing two exact numbers gives the float nearest to the decimal fraction,
+    which is what reading the text back gives. Only values that lie almost
+    exactly between two decimals, or are too large, need the text itself.
+    """
+    values=np.asarray(values,dtype=float)
+    scaled=values*1e9
+    whole=np.rint(scaled)
+    result=whole/1e9
+    unsure=~(np.abs(np.abs(scaled-whole)-.5)>4*np.spacing(np.abs(scaled))) | ~(np.abs(whole)<2.**53)
+    result[unsure]=[float(f'{value:.9f}') for value in values[unsure].tolist()]
+    return result
+
+
 def _encoding(mesh):
     center=mesh.bounds.mean(axis=0)
     # The shared 3MF writer formats both local vertices and part transforms to
     # nine decimal places. Even a sub-nanometer rounding difference can change
     # a subsequent float32 tie at the plate position, so mirror it exactly.
-    def decimal9(values):
-        values=np.asarray(values)
-        return np.array([float(f'{float(value):.9f}') for value in values.flat]).reshape(values.shape)
     local=decimal9(np.asarray(mesh.vertices)-center).astype(np.float32).astype(float)
     center=decimal9(center)
     encoded=trimesh.Trimesh(local,mesh.faces,process=False)
@@ -45,15 +58,13 @@ def _encoded_checks(mesh):
     center,encoded,placed=_encoding(mesh)
     local_volume=_signed_volume(encoded.vertices,mesh.faces)
     placed_volume=_signed_volume(placed,mesh.faces)
-    local_defects=mesh_defects(encoded)
-    placed_mesh=trimesh.Trimesh(placed,mesh.faces,process=False)
-    placed_defects=mesh_defects(placed_mesh)
-    # Volume accumulated at world coordinates can suffer cancellation for these
-    # microscopic shells. Use the centered determinant, including after placing.
-    for candidate,defects,volume in ((encoded,local_defects,local_volume),
-                                    (placed_mesh,placed_defects,placed_volume)):
-        defects['not_closed_oriented_volume']=int(
-            not candidate.is_watertight or not candidate.is_winding_consistent or volume<=0)
+    # Encoding moves vertices but keeps the faces, so one topology check covers
+    # both. Volume accumulated at world coordinates can suffer cancellation for
+    # these microscopic shells. Use the centered determinant, also after placing.
+    closed=mesh.is_watertight and mesh.is_winding_consistent
+    local_defects,placed_defects=({**stored_defects(vertices,mesh.faces),
+                                   'not_closed_oriented_volume':int(not closed or volume<=0)}
+                                  for vertices,volume in ((encoded.vertices,local_volume),(placed,placed_volume)))
     return center,encoded,placed,local_defects,placed_defects,local_volume,placed_volume
 
 
