@@ -23,7 +23,7 @@ def open_parts_in_log(log: str | None) -> list[str]:
 
 def open_parts_warning(labels: list[str]) -> str:
     """One message about all these parts. It names the first few; the log has every one."""
-    names = [f"“{name}”" for name in dict.fromkeys(map(_plain_name, labels))]
+    names = [f"“{name}”" for name in dict.fromkeys(map(plain_name, labels))]
     if len(names) > 4:
         names[3:] = [f"{len(names) - 3} more"]
     *first, last = names
@@ -34,7 +34,7 @@ def open_parts_warning(labels: list[str]) -> str:
             "For a better print, repair the model first, for example in a CAD program, then weave it again.")
 
 
-def _plain_name(label: str) -> str:
+def plain_name(label: str) -> str:
     """A part's name without what LayerLoom adds to it, cut in the middle if it is very long."""
     name = _COPY_SUFFIX_RE.sub("", PAT_TAG_RE.sub("", _ID_TAG_RE.sub("", label))).strip(" _") or "unnamed part"
     return name if len(name) <= 40 else f"{name[:24]}…{name[-15:]}"

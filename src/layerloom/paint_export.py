@@ -26,6 +26,7 @@ import shapely
 import trimesh
 
 from layerloom.export import LeafMeshSpec, write_orca_multipart_3mf
+from layerloom.open_parts import plain_name
 from layerloom.palette_assignment import load_palette_entries, nearest_palette_entry
 from layerloom.paint_export_control import (
     DEFAULT_MEMORY_BUDGET_BYTES, ExportCancelled, ExportControl,
@@ -237,6 +238,23 @@ def _bounds_and_volume(vertices: np.ndarray, faces: np.ndarray) -> tuple[np.ndar
     return np.array([low, high]), volume
 
 
+def _surface_problem(mesh: trimesh.Trimesh, label: str) -> str:
+    """Tell the user in plain words what keeps a part from being a solid."""
+    no_area = (mesh.faces == np.roll(mesh.faces, 1, axis=1)).any(axis=1)  # Two corners at the same point.
+    rest = trimesh.Trimesh(mesh.vertices, mesh.faces[~no_area], process=False)
+    hint = ""
+    if len(trimesh.grouping.group_rows(rest.edges_sorted, require_count=1)):
+        problem = "does not have a closed surface"
+    elif not rest.is_watertight:  # More than two triangles share an edge, as where two boxes touch.
+        problem, hint = "touches itself along some edges", ", so that these places overlap a little or stay apart"
+    elif not rest.is_winding_consistent:
+        problem = "is partly turned inside out"
+    else:
+        problem = "contains triangles without an area"
+    return (f"“{plain_name(label)}” {problem}, so no printable file could be made. "
+            f"Repair the model first, for example in a CAD program{hint}, then weave it again.")
+
+
 def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]], *,
                      component_details: list | None = None, part_solids: list | None = None,
                      control: ExportControl | None = None):
@@ -276,8 +294,7 @@ def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]]
         mesh = trimesh.Trimesh(vertices=welded, faces=inverse[faces], process=False)
         mesh.remove_unreferenced_vertices()
         if not mesh.is_watertight or not mesh.is_winding_consistent:
-            raise ValueError(f"{label}: paint export requires a closed, consistently oriented solid; "
-                             "repair the intact source before exporting")
+            raise ValueError(_surface_problem(mesh, label))
         if mesh.volume < 0:
             mesh.invert()
         if not mesh.is_volume:

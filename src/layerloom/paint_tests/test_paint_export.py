@@ -116,13 +116,33 @@ def test_direct_assignment_only_uses_one_filament():
     assert all(len(row["token"]) == 1 for row in assign_palette(doc, mode="direct").values())
 
 
-def test_open_surface_is_rejected_before_writing(tmp_path):
-    doc = document(trimesh.creation.box())
-    doc.meshes[0].faces = doc.meshes[0].faces[:-1]
-    doc.meshes[0].face_rgba = doc.meshes[0].face_rgba[:-1]
-    path = tmp_path / "open.3mf"
-    with pytest.raises(ValueError, match="closed"):
+@pytest.mark.parametrize("kind, problem, hint", [
+    ("a triangle is missing", "does not have a closed surface", ""),
+    ("a triangle is turned", "is partly turned inside out", ""),
+    ("two boxes share an edge", "touches itself along some edges",
+     ", so that these places overlap a little or stay apart"),
+    ("a triangle has no area", "contains triangles without an area", ""),
+])
+def test_part_that_is_no_solid_is_rejected_in_plain_words_before_writing(tmp_path, kind, problem, hint):
+    mesh = trimesh.creation.box()
+    faces = mesh.faces.copy()
+    if kind == "a triangle is missing":
+        faces = faces[:-1]
+    elif kind == "a triangle is turned":
+        faces[0] = faces[0][::-1]
+    elif kind == "a triangle has no area":
+        faces = np.vstack([faces, faces[0][[0, 0, 1]]])
+    mesh = trimesh.Trimesh(mesh.vertices, faces, process=False)
+    if kind == "two boxes share an edge":
+        mesh = trimesh.util.concatenate([mesh, mesh.copy().apply_translation([1, 1, 0])])
+    doc = document(mesh)
+    doc.meshes[0].name = "cup__PAT_cmy__"
+    path = tmp_path / "refused.3mf"
+    with pytest.raises(ValueError) as refused:
         export_painted_3mf(doc, path)
+    assert str(refused.value) == (
+        f"“cup” {problem}, so no printable file could be made. "
+        f"Repair the model first, for example in a CAD program{hint}, then weave it again.")
     assert not path.exists()
 
 
