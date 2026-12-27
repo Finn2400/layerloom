@@ -45,7 +45,9 @@ from collections import defaultdict
 from layerloom.contour_options import ContourOptions, add_contour_arguments, contour_options_from_args
 from layerloom.ingest import read_parts
 from layerloom.mesh_xml import read_outline, root_model_name
+from layerloom.negative_parts import closed_solid
 from layerloom.normalize_3mf_import import normalize_3mf_import
+from layerloom.open_parts import LOG_MARK, open_parts_warning
 from layerloom.strata import slice_interval, slice_repeating
 from layerloom.group_by_color import group_by_color, write_color_stls
 from layerloom.export import write_basic_3mf
@@ -452,6 +454,9 @@ def weave_pipeline(
         if verbose:
             for label, _ in no_weave_parts:
                 print(f"   {label}  ->  pass-through [label.__NOWEAVE__]")
+    open_parts = [label for label, mesh in woven_parts if closed_solid(mesh.vertices, mesh.faces)[0] is None]
+    for label in open_parts:
+        print(f"{LOG_MARK}{label}")
 
     # 5. Compute Z baseline
     z0 = float(min(m.bounds[0, 2] for _, m in parts))
@@ -543,6 +548,8 @@ def weave_pipeline(
 
     print(f"\n[done] Weave complete — threads bound, model ready → {saved_path} "
           f"({time.time() - t_start:.1f}s)\n")
+    if open_parts:
+        print(f"[surface warning] {open_parts_warning(open_parts)}", file=sys.stderr)
     return {"output_path": saved_path}
 
 

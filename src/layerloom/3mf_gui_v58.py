@@ -3178,9 +3178,11 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         try:
             try:
                 from layerloom.gui_process import GuiProcessCancelled, run_gui_process
+                from layerloom.open_parts import open_parts_in_log, open_parts_warning
                 from layerloom.publish import publish_file
             except ImportError:
                 from gui_process import GuiProcessCancelled, run_gui_process
+                from open_parts import open_parts_in_log, open_parts_warning
                 from publish import publish_file
             # Stage beside the destination so publication is one atomic rename,
             # including when the destination is on another disk. A canceled or
@@ -3212,6 +3214,11 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
                     if not os.path.isfile(staged_path):
                         self._error("Weave", "Weave completed, but its output file was not found. Previous output was kept.")
                         return None
+                    open_parts = open_parts_in_log(proc.stdout)
+                    if open_parts:
+                        shown = getattr(self, "oid_to_display_name", {})  # The names in the parts list.
+                        self._weave_warnings = [open_parts_warning(
+                            [shown.get(_oid_from_labeled_name(label), label) for label in open_parts])]
                     # The old file may still be open in the slicer: keep the
                     # finished weave beside it and return where it really is.
                     return str(publish_file(staged_path, output_path, allow_new_name=True))

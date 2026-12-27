@@ -458,6 +458,26 @@ def test_headless_weaves_plain_materials_and_uncolored_geometry(tmp_path, capsys
     assert not (tmp_path / "stop.3mf").exists()
 
 
+def test_headless_names_parts_without_a_closed_surface(tmp_path, capsys):
+    pytest.importorskip("lib3mf")
+    import trimesh
+
+    from layerloom.headless import main
+
+    box = trimesh.creation.box(extents=(10.0, 10.0, 10.0))
+    box.visual.vertex_colors = [0, 255, 255, 255]
+    for name in ("closed", "open"):
+        source, output = tmp_path / f"{name}.glb", tmp_path / f"{name}.3mf"
+        source.write_bytes(trimesh.Scene(box).export(file_type="glb"))
+        assert main([str(source), "--output", str(output), "--no-repair", "--orientation-quality", "none",
+                     "--layer-height", "0.5"]) == 0
+        said = capsys.readouterr()
+        assert output.exists() and said.out.splitlines()[-1] == str(output)
+        assert ("[open surface] color_0_2_2" in said.out) == (name == "open")
+        assert ("1 part does not have a closed surface: “color_0_2_2”." in said.err) == (name == "open")
+        box.update_faces(box.face_normals[:, 2] < .5)  # Takes off the lid.
+
+
 def test_python_dash_m_layerloom_opens_the_window(monkeypatch):
     import runpy
 

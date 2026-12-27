@@ -1,5 +1,6 @@
 """Exercise document handlers and real 3MF I/O without a native renderer."""
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import zipfile
@@ -28,6 +29,7 @@ def document_window(tmp_path):
         _stamp_ids_only = base.QtAssignColorsApp._stamp_ids_only
         _on_save = base.QtAssignColorsApp._on_save
         _on_weave = base.QtAssignColorsApp._on_weave
+        _run_weave_subprocess = base.QtAssignColorsApp._run_weave_subprocess
         _materialize_current_model = gui.QtAssignColorsApp._materialize_current_model
         _preview_temp_path = base.QtAssignColorsApp._preview_temp_path
         _build_name_updates = base.QtAssignColorsApp._build_name_updates
@@ -98,6 +100,15 @@ def document_window(tmp_path):
             self._refresh_status_summary()
 
     return DocumentWindow(), base
+
+
+@pytest.fixture
+def app(monkeypatch):
+    QtWidgets = pytest.importorskip("PyQt5.QtWidgets")
+    if "QT_QPA_PLATFORM" not in os.environ:
+        monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    instance = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    yield instance
 
 
 def test_example_save_reopen_retains_part_names_and_user_filename(document_window, tmp_path, monkeypatch):
@@ -247,3 +258,45 @@ def test_weave_uses_chosen_filename_and_changes_identity_only_on_success(documen
     window._run_weave_subprocess = produce_output
     window._on_weave()  # An earlier note must not come back.
     assert [notes for _, notes in completed] == [["Some parts overlap."], []]
+
+
+def test_weave_names_open_parts_as_the_parts_list_does(document_window, app, tmp_path, monkeypatch):
+    """The real weave in its worker process, up to the panel that shows the result."""
+    import trimesh
+    from PyQt5 import QtWidgets
+
+    from layerloom import gui_process
+    from layerloom.desktop_ui import DesktopController
+    from layerloom.export import write_basic_3mf
+    from layerloom.export_feedback import ExportResultDock
+
+    frame = QtWidgets.QMainWindow()
+    panel = ExportResultDock(frame)
+    frame.show()
+    window, base = document_window
+    desktop = SimpleNamespace(window=window, result_dock=panel)
+    window._on_weave_complete = lambda *result: DesktopController.weave_complete(desktop, *result)
+    run = gui_process.run_gui_process
+    monkeypatch.setattr(gui_process, "run_gui_process", lambda parent, *args, **options: run(None, *args, **options))
+    monkeypatch.setattr(base.file_dialogs, "get_existing_directory", lambda *a: str(tmp_path))
+
+    box = trimesh.creation.box(extents=[4, 4, 2])
+    box.apply_translation([100, 100, 1])
+    for name, shown in (("open", "1 part does not have a closed surface: “Part 2”."), ("closed", None)):
+        # The parts list calls parts without a name of their own "Part 1", "Part 2" and so on.
+        parts = [("base__PAT_cmy__", box), ("object_7__PAT_cmy__", box.copy().apply_translation([10, 0, 0]))]
+        if shown:
+            parts[1][1].update_faces(parts[1][1].face_normals[:, 2] < .5)
+        source = tmp_path / f"{name}.3mf"
+        write_basic_3mf(parts, str(source))
+        monkeypatch.setattr(base.file_dialogs, "get_open_file_name", lambda *a, path=str(source): (path, "3MF"))
+        window._on_open()
+        window.oid_to_display_name = window.display_names
+        window._on_weave()
+        app.processEvents()
+        assert not window.errors and (tmp_path / f"{name}_woven.3mf").is_file()
+        assert panel.isVisible() and panel.warnings.isVisible() == bool(shown)
+        assert (shown or "") in panel.warnings.text()
+    frame.close()
+    frame.deleteLater()
+    app.processEvents()
