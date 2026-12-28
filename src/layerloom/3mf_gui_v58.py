@@ -20,6 +20,7 @@ from layerloom.runtime import log_worker_result, repair_available, worker_comman
 from layerloom.publish import atomic_output, new_name_note
 from layerloom.mesh_xml import read_outline, root_model_name, write_model
 from layerloom.repair import count_3mf_mesh_geometry, repair_rejection_reason
+from layerloom.resting_face import RestingFaces
 
 try:
     import resource
@@ -618,7 +619,8 @@ class PVWindow:
         self._temp_user_matrix = None
         self._observer_ids: List[int] = []
         self._picking_mode = "none"
-        self._surface_place_cache: Dict[str, Dict[str, object]] = {}
+        self._surface_place_cache: Dict[str, Optional[RestingFaces]] = {}
+        self._highlighted_delta: Optional[np.ndarray] = None
 
     def _teardown_scene(self):
         self._active_drag = None
@@ -948,7 +950,7 @@ class PVWindow:
     def _clear_surface_highlight(self):
         if self.plotter and self.surface_highlight_actor is not None:
             try:
-                self.plotter.remove_actor(self.surface_highlight_actor, reset_camera=False)
+                self.plotter.remove_actor(self.surface_highlight_actor, reset_camera=False, render=False)
             except Exception:
                 pass
         self.surface_highlight_actor = None
@@ -1045,18 +1047,6 @@ class PVWindow:
             return left.GetAddressAsString("") == right.GetAddressAsString("")
         except Exception:
             return False
-
-    def _actor_name_from_dataset(self, dataset) -> Optional[str]:
-        if dataset is None:
-            return None
-        try:
-            wrapped = pv.wrap(dataset)
-        except Exception:
-            wrapped = dataset
-        for name, actor in self.actors_by_name.items():
-            if self._same_vtk_object(self._actor_dataset(actor), wrapped):
-                return name
-        return None
 
     def _current_event_xy(self) -> Tuple[int, int]:
         try:
@@ -1198,149 +1188,66 @@ class PVWindow:
                 lighting=False,
                 pickable=False,
                 reset_camera=False,
+                render=False,
             )
             self.plotter.render()
         except Exception as e:
             _log("WARN", f"surface highlight failed: {e}")
 
-    def _poly_to_trimesh(self, poly):
-        if poly is None:
-            return None
-        tri = poly.triangulate()
-        faces_raw = np.asarray(tri.faces)
-        if faces_raw.size == 0:
-            return None
-        faces = faces_raw.reshape(-1, 4)[:, 1:4]
-        if faces.size == 0:
-            return None
-        return trimesh.Trimesh(vertices=np.asarray(tri.points), faces=faces, process=False)
+    def _display_ray(self, display_pos):
+        """Start and direction of the line of sight at a VTK position, or None."""
+        renderer = self.plotter.renderer
+        points = []
+        for z in (0.0, 1.0):
+            renderer.SetDisplayPoint(float(display_pos[0]), float(display_pos[1]), z)
+            renderer.DisplayToWorld()
+            world = np.asarray(renderer.GetWorldPoint(), dtype=np.float64)
+            if abs(float(world[3])) <= 1e-12:
+                return None
+            points.append(world[:3] / world[3])
+        return points[0], points[1] - points[0]
 
-    def _trimesh_to_pv_poly(self, mesh):
-        if mesh is None or len(mesh.faces) == 0:
-            return None
-        faces = np.hstack([np.full((len(mesh.faces), 1), 3, dtype=np.int64), np.asarray(mesh.faces, dtype=np.int64)])
-        return pv.PolyData(np.asarray(mesh.vertices, dtype=np.float64), faces.ravel())
-
-    def _surface_place_entry(self, actor_name: str, actor):
-        cached = self._surface_place_cache.get(actor_name)
-        if cached is not None:
-            return cached
-        poly = self._actor_dataset(actor)
-        if poly is None:
-            return None
-        base_tm = self._poly_to_trimesh(poly)
-        if base_tm is None or len(base_tm.faces) == 0:
-            return None
-
-        hull_tm = base_tm
-        try:
-            hull_candidate = base_tm.convex_hull
-            if hull_candidate is not None and len(hull_candidate.faces) > 0:
-                hull_tm = hull_candidate
-        except Exception:
-            pass
-
-        face_centroids = np.asarray(hull_tm.triangles_center, dtype=np.float64)
-        face_normals = np.asarray(hull_tm.face_normals, dtype=np.float64)
-        face_areas = np.asarray(hull_tm.area_faces, dtype=np.float64)
-        if len(face_centroids) == 0:
-            return None
-
-        cached = {
-            "hull_tm": hull_tm,
-            "face_centroids": face_centroids,
-            "face_normals": face_normals,
-            "face_areas": face_areas,
-        }
-        self._surface_place_cache[actor_name] = cached
-        return cached
-
-    def _surface_delta_from_point(self, actor, picked_point: np.ndarray, actor_name: Optional[str] = None):
-        actor_name = actor_name or self._actor_name(actor)
-        if not actor_name:
-            return None
-        entry = self._surface_place_entry(actor_name, actor)
-        if not entry:
-            return None
-
-        hull_tm = entry["hull_tm"]
-        face_centroids = np.asarray(entry["face_centroids"], dtype=np.float64)
-        face_normals = np.asarray(entry["face_normals"], dtype=np.float64)
-        face_areas = np.asarray(entry["face_areas"], dtype=np.float64)
-
-        point = np.asarray(picked_point, dtype=np.float64).reshape(3)
-        seed_idx = int(np.argmin(np.sum((face_centroids - point) ** 2, axis=1)))
-        seed_normal = face_normals[seed_idx]
-        normal_cos = np.clip(face_normals @ seed_normal, -1.0, 1.0)
-        region_mask = normal_cos >= math.cos(math.radians(28.0))
-        if not np.any(region_mask):
-            region_mask[seed_idx] = True
-
-        weights = np.maximum(face_areas[region_mask], 1e-12)
-        weighted_normal = np.sum(face_normals[region_mask] * weights[:, None], axis=0)
-        normal_norm = np.linalg.norm(weighted_normal)
-        if normal_norm <= 1e-9:
-            weighted_normal = seed_normal
-            normal_norm = np.linalg.norm(weighted_normal)
-        patch_normal = weighted_normal / max(normal_norm, 1e-12)
-
-        patch_faces = np.asarray(hull_tm.faces[region_mask], dtype=np.int64)
-        patch_tm = trimesh.Trimesh(vertices=np.asarray(hull_tm.vertices, dtype=np.float64), faces=patch_faces, process=False)
-        patch_poly = self._trimesh_to_pv_poly(patch_tm)
-        delta = align_vectors_rotation(patch_normal, np.array([0.0, 0.0, -1.0], dtype=np.float64))
-        return delta, patch_poly
+    def _resting_faces(self) -> Optional[RestingFaces]:
+        """The faces Place offers, kept until the model or its placement changes."""
+        if "model" not in self._surface_place_cache:
+            points = []
+            for actor in self.actors_by_name.values():
+                dataset = self._actor_dataset(actor)
+                if dataset is not None:
+                    matrix = pv.array_from_vtkmatrix(actor.GetMatrix())
+                    points.append(np.asarray(dataset.points, dtype=np.float64) @ matrix[:3, :3].T + matrix[:3, 3])
+            try:
+                self._surface_place_cache["model"] = RestingFaces(np.vstack(points))
+            except (ValueError, RuntimeError):  # Nothing solid enough to have a hull.
+                self._surface_place_cache["model"] = None
+        return self._surface_place_cache["model"]
 
     def _surface_pick_result_at_display(self, display_pos):
-        name, actor, _cell_id, pick_pos = self._pick_at_display(display_pos)
-        if not name or actor is None or pick_pos is None:
+        """The turn that rests the model on the flat face under the pointer, and that face."""
+        faces, ray = self._resting_faces(), self._display_ray(display_pos)
+        found = faces.under_ray(*ray) if faces is not None and ray is not None else None
+        if found is None:
             return None
-        if name not in self.actors_by_name:
-            return None
-        result = self._surface_delta_from_point(actor, np.asarray(pick_pos, dtype=np.float64), actor_name=name)
-        if not result:
-            return None
-        delta, patch_poly = result
-        return name, delta, patch_poly
+        normal, triangles = found
+        corners = np.arange(3 * len(triangles)).reshape(-1, 3)
+        patch = pv.PolyData(triangles.reshape(-1, 3), np.insert(corners, 0, 3, axis=1).ravel())
+        return align_vectors_rotation(normal, np.array([0.0, 0.0, -1.0])), patch
 
     def _update_surface_hover(self, display_pos):
         result = self._surface_pick_result_at_display(display_pos)
+        # Redraw only when the pointer reaches another face.
         if not result:
-            self._clear_surface_highlight()
-            try:
+            if self.surface_highlight_actor is not None:
+                self._clear_surface_highlight()
                 self.plotter.render()
-            except Exception:
-                pass
             return
-        _name, _delta, patch_poly = result
-        self._highlight_surface_patch(patch_poly)
+        delta, patch_poly = result
+        if self.surface_highlight_actor is None or not np.array_equal(delta, self._highlighted_delta):
+            self._highlight_surface_patch(patch_poly)
+            self._highlighted_delta = delta
 
     def _commit_surface_pick_at_display(self, display_pos):
         result = self._surface_pick_result_at_display(display_pos)
-        if not result:
-            return
-        _name, delta, patch_poly = result
-        self._highlight_surface_patch(patch_poly)
-        if callable(self.on_surface_commit):
-            self.on_surface_commit(delta)
-
-    def _handle_surface_pick(self, picked_point, picker=None):
-        dataset = None
-        if picker is not None:
-            try:
-                dataset = picker.GetDataSet()
-            except Exception:
-                dataset = None
-        if dataset is None:
-            dataset = getattr(self.plotter, "picked_mesh", None)
-        if dataset is None:
-            dataset = getattr(self.plotter, "_picked_mesh", None)
-        name = self._actor_name_from_dataset(dataset)
-        if not name:
-            return
-        actor = self.actors_by_name.get(name)
-        if actor is None:
-            return
-        result = self._surface_delta_from_point(actor, np.asarray(picked_point, dtype=np.float64))
         if not result:
             return
         delta, patch_poly = result
@@ -2089,7 +1996,8 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             QTreeWidget, QAbstractItemView { background: #151515; alternate-background-color: #191919; border: 1px solid #3c3c3c; }
             QTreeWidget::item:selected, QAbstractItemView::item:selected { background: #39526a; color: #ffffff; }
             QHeaderView::section { background: #2b2b2b; color: #f0f0f0; border: none; padding: 4px; }
-            QScrollArea, QComboBox, QDoubleSpinBox, QSpinBox, QLineEdit { background: #171717; border: 1px solid #3b3b3b; border-radius: 4px; padding: 3px; }
+            /* Number fields are left to the Fusion style: with a border from here, Qt draws them without arrows. */
+            QScrollArea, QComboBox, QLineEdit { background: #171717; border: 1px solid #3b3b3b; border-radius: 4px; padding: 3px; }
             QToolBar { spacing: 6px; }
             QToolBar, QMenuBar, QStatusBar { background: #202020; border: none; }
             QPushButton, QToolButton, QCheckBox { padding: 4px 8px; }

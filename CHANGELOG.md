@@ -18,6 +18,12 @@ Fixed:
 - Reads plain material colors of GLB files in `layerloom-headless`, and leaves out GLB triangles without an area instead of refusing the file.
 - Limits manifold3d to versions below 4, which lack a function that every painted export needs, and skips PyQt5 5.15.12, which crashes as soon as a window opens.
 - Writes woven files with exact points; layer heights are no longer rounded to 32 bits.
+- Selects a part again when it is clicked in the 3D view, and makes Place work again.
+- Place rests the whole model on a flat face of its outer hull. It used to look at the clicked part only and often left the model on an edge.
+- Shows part numbers and the mark around the selected part again for every opened 3MF, STL and paint project.
+- Brush, Erase and Area select follow fast strokes without gaps, and color exactly the triangle under the pointer.
+- "Discard changes" no longer leaves the project marked as changed.
+- Shows the arrows of number fields, the exact paint color on the color button, and no leftover lines in the toolbar or "?" buttons in Windows title bars.
 
 Faster, with less memory:
 
@@ -26,6 +32,7 @@ Faster, with less memory:
 - Opening, converting, placing and saving 3MF files: three to eight times faster.
 - Importing colored GLB models: two to three times faster in the window and more in `layerloom-headless`. The largest model now depends on the memory of the computer.
 - Turning off Rotate, Move and Place on Plate for large files starts at about 30 million triangles.
+- Painting: finding the triangle under the pointer takes less than a tenth of a millisecond instead of 8 ms on the Benchy and 116 ms on a model with 1.3 million triangles.
 
 For developers:
 

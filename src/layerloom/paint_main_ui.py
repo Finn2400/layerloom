@@ -173,6 +173,19 @@ class PaintWorkspaceHostMixin:
             elif original.startswith("Save Labeled 3MF"):
                 action.setEnabled(editor.save_action.isEnabled() if paint else self._arrange_action_enabled[action])
 
+    def _hide_extra_separators(self):
+        """Hidden settings leave their lines behind; show one between two groups."""
+        for toolbar in self._arrange_toolbars:
+            group, line = False, None
+            for action in toolbar.actions():
+                if action.isSeparator():
+                    line = action if group and action.isVisible() and line is None else line
+                    action.setVisible(False)
+                elif action.isVisible():
+                    if line is not None:
+                        line.setVisible(True)
+                    group, line = True, None
+
     def _workspace_changed(self, index):
         paint = self._paint_active()
         shared = self._shared_paint_active()
@@ -187,6 +200,7 @@ class PaintWorkspaceHostMixin:
         for action in self._paint_history_actions:
             action.setVisible(paint or shared)
             action.setShortcut(self._paint_shortcuts[action] if paint or shared else QtGui.QKeySequence())
+        self._hide_extra_separators()
         self._sync_paint_host_actions()
         if hasattr(self, "_paint_action"):
             self._paint_action.setChecked(paint)
@@ -467,7 +481,8 @@ class PaintWorkspaceHostMixin:
         self._paint_session = dict(
             document=document, colors=[mesh.face_rgba.copy() for mesh in document.meshes],
             metadata=deepcopy(document.metadata), undo=list(editor._undo), redo=list(editor._redo),
-            palette=editor.palette_combo.currentText(), mode=editor.mapping_mode_combo.currentIndex())
+            palette=editor.palette_combo.currentText(), mode=editor.mapping_mode_combo.currentIndex(),
+            dirty=editor.dirty, saves=editor.save_count)
 
     def _ask_keep_paint(self):
         dialog = QtWidgets.QMessageBox(self)
@@ -507,6 +522,9 @@ class PaintWorkspaceHostMixin:
                     editor.document.metadata = deepcopy(session["metadata"])
                     editor._restore_saved_mapping()
                     editor.paintChanged.emit()
+                    # A file saved meanwhile holds the discarded paint, so it differs from the model.
+                    editor.dirty = session["dirty"] or editor.save_count != session["saves"]
+                    editor._update_title()
         self._paint_session = None
         return True
 

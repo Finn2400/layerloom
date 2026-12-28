@@ -98,6 +98,82 @@ def test_pointer_brush_drag_is_one_undoable_stroke_and_erase_restores_source(win
     np.testing.assert_array_equal(window.document.meshes[0].face_rgba[hit[1]], original[hit[1]])
 
 
+def open_fine_plate(window):
+    """A 20 x 20 x 2 mm plate of small triangles, seen from above."""
+    box = trimesh.creation.box(extents=(20, 20, 2))
+    vertices, faces = trimesh.remesh.subdivide_to_size(box.vertices, box.faces, max_edge=0.5)
+    colors = np.tile(np.array([100, 120, 150, 255], np.uint8), (len(faces), 1))
+    window.set_document(PaintDocument([PaintMesh("plate", "plate", vertices, faces, colors)]))
+    window.plotter.view_xy()
+    window.plotter.reset_camera()
+    window.plotter.render()
+    return window.document.meshes[0]
+
+
+@pytest.mark.parametrize("tool", ["Brush", "Erase", "Area select"])
+def test_fast_drag_leaves_no_gaps(window, tool):
+    mesh = open_fine_plate(window)
+    if tool == "Erase":
+        window.fill_mesh(0, [255, 0, 0, 255])
+    window.tool_combo.setCurrentText(tool)
+    window.radius_spin.setValue(1.0)
+    window.set_paint_color("#00FF00")
+    edits = len(window._undo)
+    # The mouse reports only both ends, 18 mm apart.
+    first, last = (viewport_point(window, (x, x / 2, 1)) for x in (-8, 8))
+    QtTest.QTest.mousePress(window.plotter, QtCore.Qt.LeftButton, pos=first)
+    QtTest.QTest.mouseRelease(window.plotter, QtCore.Qt.LeftButton, pos=last)
+    if tool == "Area select":
+        changed = window._selection[0]
+    else:
+        changed = np.all(mesh.face_rgba == (mesh.source_rgba if tool == "Erase" else [0, 255, 0, 255]), axis=1)
+        assert len(window._undo) == edits + 1
+    centers = mesh.vertices[mesh.faces].mean(axis=1)
+    along = np.array([2, 1, 0]) / np.sqrt(5)
+    nearest = np.clip(centers @ along, -np.sqrt(80), np.sqrt(80))[:, None] * along + [0, 0, 1]
+    distance = np.linalg.norm(centers - nearest, axis=1)
+    top = centers[:, 2] == 1
+    assert changed[top & (distance < 0.9)].all()
+    assert not changed[distance > 1.1].any()
+    # The next stroke starts afresh instead of continuing this one.
+    window.clear_selection()
+    before = mesh.face_rgba.copy()
+    QtTest.QTest.mouseClick(window.plotter, QtCore.Qt.LeftButton, pos=viewport_point(window, (-8, 8, 1)))
+    changed = window._selection[0] if tool == "Area select" else np.any(mesh.face_rgba != before, axis=1)
+    assert changed.any() and np.linalg.norm(centers[changed] - [-8, 8, 1], axis=1).max() < 1.1
+
+
+def test_pointer_hits_exactly_the_triangle_under_it(window):
+    mesh = open_fine_plate(window)
+    for x, y in np.random.default_rng(3).uniform(-9.5, 9.5, (60, 2)):
+        pos = viewport_point(window, (x, y, 1))
+        _index, face, point = window.pick_at(pos)
+        assert viewport_point(window, point) == pos
+        weights = trimesh.triangles.points_to_barycentric(mesh.vertices[mesh.faces[[face]]], [point])
+        assert weights.min() > -1e-6
+    # New colors must not rebuild the search tree: that would slow down every brush position.
+    locator = window._mesh_locator(0)
+    built = locator.GetBuildTime()
+    window.fill_mesh(0, [255, 0, 0, 255])
+    assert window.pick_at(pos)[1] == face
+    assert window._mesh_locator(0) is locator and locator.GetBuildTime() == built
+    # What lies beyond the edge of the view cannot be hit.
+    window.plotter.camera.zoom(5)
+    window.plotter.render()
+    middle = window.plotter.height() // 2
+    assert window.pick_at(QtCore.QPoint(0, middle)) is not None
+    assert window.pick_at(QtCore.QPoint(-5, middle)) is None
+
+
+@pytest.mark.parametrize("color, text", [("#00BEDC", "#111"), ("#0000FF", "#fff"), ("#FFFF00", "#111"), ("#202020", "#fff")])
+def test_color_button_shows_the_real_color_with_readable_text(window, color, text):
+    window.set_paint_color(color)
+    button = window.color_button
+    assert f"color: {text}" in button.styleSheet()
+    image = button.grab().toImage()
+    assert image.pixelColor(image.width() // 10, image.height() // 2).name().upper() == color
+
+
 def test_connected_fill_stays_in_clicked_color_region(window):
     mesh = window.document.meshes[0]
     # Top triangles share an edge; the other ten faces have another color.

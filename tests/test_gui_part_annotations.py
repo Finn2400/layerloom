@@ -61,6 +61,9 @@ class FakePlotter:
             if candidate is actor:
                 del self.actors[key]
 
+    def isVisible(self):
+        return True
+
     def render(self):
         self.render_count += 1
 

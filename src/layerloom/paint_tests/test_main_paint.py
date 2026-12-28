@@ -689,6 +689,93 @@ def test_real_arrange_rotation_drag_commits_once_to_shared_document(main_window)
     assert_shared_geometry(main_window)
 
 
+def two_cubes():
+    """A 20 mm cube and a 10 mm cube that touches its right side."""
+    large, small = example_document("cube", 20), example_document("cube", 10).meshes[0]
+    small.key, small.name = "small", "Small cube"
+    small.vertices = small.vertices + [15, 0, 0]
+    large.meshes.append(small)
+    return large
+
+
+def press_and_release(window, start, end):
+    """Real mouse events at two points of the model, without moving the pointer in between."""
+    viewer = window.viewer
+    for send, point in ((QtTest.QTest.mousePress, start), (QtTest.QTest.mouseRelease, end)):
+        x, y = viewer._display_pos_qt(np.asarray(point, dtype=float))[:2]
+        send(viewer.plotter, QtCore.Qt.LeftButton, pos=QtCore.QPoint(round(x), round(y)))
+    QtWidgets.QApplication.processEvents()
+
+
+def test_clicking_a_part_selects_it_and_dragging_does_not(main_window):
+    main_window.paint_panel.editor.set_document(two_cubes())
+    set_paint_mode(main_window, False)
+    main_window.viewer.set_camera_view("top")
+    large, small = (mesh.vertices.mean(axis=0) for mesh in main_window.paint_panel.editor.document.meshes)
+    # Every tool change replaces PyVista's camera style, which used to swallow the click.
+    for tool in (None, main_window.move_tool_btn, main_window.place_tool_btn):
+        if tool is not None:
+            QtTest.QTest.mouseClick(tool, QtCore.Qt.LeftButton)
+            QtTest.QTest.mouseClick(main_window.cancel_tool_btn, QtCore.Qt.LeftButton)
+        assert main_window.viewer_tool_mode == "normal"
+        for point, name in ((small, "Small cube"), (large, "Painted cube")):
+            press_and_release(main_window, point, point)
+            assert main_window.selected_name_label.text() == name
+    press_and_release(main_window, small, large)
+    assert main_window.selected_name_label.text() == "Painted cube"
+
+
+def test_place_rests_the_whole_model_on_the_clicked_face(main_window):
+    editor = main_window.paint_panel.editor
+    editor.set_document(two_cubes())
+    set_paint_mode(main_window, False)
+    main_window.viewer.set_camera_view("top")
+    before = [mesh.vertices.copy() for mesh in editor.document.meshes]
+    large, small = (vertices.mean(axis=0) for vertices in before)
+    QtTest.QTest.mouseClick(main_window.place_tool_btn, QtCore.Qt.LeftButton)
+    press_and_release(main_window, large, small)
+    assert main_window.viewer_tool_mode == "surface"
+    for mesh, vertices in zip(editor.document.meshes, before):
+        np.testing.assert_array_equal(mesh.vertices, vertices)
+    # Over the small cube, only the slope between both cubes can carry the model.
+    press_and_release(main_window, small, small)
+    assert main_window.viewer_tool_mode == "normal"
+    np.testing.assert_allclose([mesh.vertices[:, 2].min() for mesh in editor.document.meshes], 0, atol=1e-3)
+    assert_shared_geometry(main_window)
+
+
+def test_part_numbers_and_selection_mark_follow_the_shared_model(main_window):
+    editor, viewer, table = main_window.paint_panel.editor, main_window.viewer, main_window.parts_table
+    editor.set_document(two_cubes())
+    set_paint_mode(main_window, False)
+    assert [table.headerItem().text(column) for column in range(4)] == ["Part", "Paint", "Pattern", "#"]
+    assert [table.topLevelItem(row).text(3) for row in range(2)] == ["1", "2"]
+    assert viewer._part_actor_numbers == {main_window.oid_to_name[oid]: oid for oid in ("1", "2")}
+    assert main_window.part_numbers_checkbox.isEnabled() and main_window.part_numbers_checkbox.isChecked()
+    table.setCurrentItem(table.topLevelItem(1))
+    assert main_window.selected_reference_label.text() == "Part #2"
+
+    def assert_mark_around_the_small_cube():
+        vertices = editor.document.meshes[1].vertices
+        marked = viewer._part_annotation_actors["__v65_selected_part_outline__"].GetBounds()
+        np.testing.assert_allclose(marked[::2], vertices.min(axis=0), atol=1e-3)
+        np.testing.assert_allclose(marked[1::2], vertices.max(axis=0), atol=1e-3)
+
+    assert_mark_around_the_small_cube()
+    before = editor.document.meshes[1].vertices.copy()
+    main_window._center_model_on_plate()
+    assert not np.allclose(editor.document.meshes[1].vertices, before)
+    assert_mark_around_the_small_cube()
+    # Painting changes colors only, so the labels stay as they are.
+    labels = dict(viewer._part_annotation_actors)
+    editor.fill_mesh(0, [255, 255, 0, 255])
+    assert viewer._part_annotation_actors == labels
+    # Another model starts with its own numbers and without a mark.
+    editor.set_document(example_document("cube", 20))
+    assert set(viewer._part_annotation_actors) == {"__v65_part_numbers__"}
+    assert main_window.selected_reference_label.text() == ""
+
+
 def test_visible_arrange_recipe_survives_undo_redo_and_geometry_export(main_window, main_module, monkeypatch, tmp_path):
     import trimesh
     from layerloom.paint_model import PaintDocument, PaintMesh
@@ -826,6 +913,39 @@ def test_leave_paint_preserves_or_restores_shared_face_colors(main_window, monke
     if choice != "cancel":
         set_paint_mode(main_window, True)
         np.testing.assert_array_equal(editor.document.meshes[0].face_rgba, expected)
+
+
+@pytest.mark.parametrize("edited_before", [False, True])
+@pytest.mark.parametrize("saved_meanwhile", [False, True])
+def test_discarded_paint_leaves_the_change_mark_as_it_was(main_window, monkeypatch, tmp_path, edited_before, saved_meanwhile):
+    editor = main_window.paint_panel.editor
+    editor.set_document(example_document("cube", 8))
+    if edited_before:
+        editor.fill_mesh(0, [255, 255, 0, 255])
+    set_paint_mode(main_window, True)
+    editor.fill_mesh(0, [255, 0, 0, 255])
+    if saved_meanwhile:
+        monkeypatch.setattr(file_dialogs, "get_save_file_name", lambda *_: (str(tmp_path / "a.llpaint"), ""))
+        assert editor.save_dialog()
+    monkeypatch.setattr(main_window, "_ask_keep_paint", lambda: "discard")
+    set_paint_mode(main_window, False)
+    # The file saved meanwhile holds the discarded color.
+    assert editor.dirty == (edited_before or saved_meanwhile)
+    assert editor.windowTitle().endswith("*") == editor.dirty
+
+
+def test_toolbar_shows_no_lines_without_a_group_between_them(main_window):
+    def assert_single_lines():
+        shown = "".join("|" if action.isSeparator() else "x" for action in main_window._main_toolbar.actions()
+                        if action.isVisible())
+        assert "||" not in shown and shown.strip("|") == shown, shown
+
+    assert_single_lines()
+    main_window.paint_panel.editor.set_document(example_document("cube", 8))
+    assert_single_lines()
+    for paint in (True, False):
+        set_paint_mode(main_window, paint)
+        assert_single_lines()
 
 
 @pytest.mark.parametrize("label, choice", [("Keep paint", "keep"), ("Discard changes", "discard"), ("Cancel", "cancel")])

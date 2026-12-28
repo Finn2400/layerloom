@@ -17,6 +17,8 @@ def start_qt(arguments: list[str]) -> QtWidgets.QApplication:
         # Whole steps only would turn 125% into 100%, and 150% into 200%.
         QtGui.QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
             QtCore.Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+        # Windows would put a "?" without any function into the title bar of each dialog.
+        QtCore.QCoreApplication.setAttribute(QtCore.Qt.AA_DisableWindowContextHelpButton)
         app = QtWidgets.QApplication(arguments)
     return app
 

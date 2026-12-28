@@ -116,3 +116,40 @@ def test_only_releasing_the_mouse_commits_a_rotation(viewer, cancel):
         assert viewer.cancelled == ([] if cancel == "other tool" else [True])
         viewer._finish_rotation_drag()  # The late mouse release changes nothing.
         assert not viewer.committed
+
+
+def test_place_rests_all_parts_where_they_are_now(viewer, monkeypatch):
+    viewer._surface_place_cache = {}
+    monkeypatch.setattr(type(viewer), "_display_ray", lambda self, pos: (np.array([*pos, 50.0]), np.array([0, 0, -1.0])))
+    lowered = np.eye(4)
+    lowered[2, 3] = -4
+    viewer.actors_by_name["b"].user_matrix = lowered
+    # Cubes of 1 mm at x = 100 and x = 110, the second one 4 mm lower.
+    turn, patch = viewer._surface_pick_result_at_display((105, 100))
+    lowest = [((np.asarray(actor.mapper.dataset.points) + matrix[:3, 3]) @ turn.T)[:, 2].min()
+              for actor, matrix in zip(viewer.actors_by_name.values(), matrices(viewer))]
+    assert lowest[0] == pytest.approx(lowest[1])
+    np.testing.assert_allclose(patch.points @ turn.T @ [0, 0, 1], lowest[0], atol=1e-4)
+    assert viewer._surface_pick_result_at_display((50, 50)) is None
+    # A changed placement asks again, also after Place was switched on.
+    viewer.actors_by_name["b"].user_matrix = np.eye(4)
+    viewer.set_tool_mode("surface")
+    turn, _patch = viewer._surface_pick_result_at_display((105, 100))
+    np.testing.assert_allclose(turn @ [0, 0, 1], [0, 0, -1], atol=1e-12)
+
+
+@pytest.mark.parametrize("tool", ["normal", "surface"])
+def test_only_a_still_pointer_clicks(viewer, monkeypatch, tool):
+    viewer.tool_mode, viewer._normal_click_press, viewer._camera_drag_forwarded = tool, None, False
+    clicks, pointer = [], [400, 400]
+    monkeypatch.setattr(type(viewer), "_current_event_xy", lambda self: tuple(pointer))
+    monkeypatch.setattr(type(viewer), "_handle_left_click", lambda self, pos: clicks.append(("normal", pos)))
+    monkeypatch.setattr(type(viewer), "_commit_surface_pick_at_display", lambda self, pos: clicks.append(("surface", pos)))
+    # On a 2x display, a hand that trembles by 4 points moves 8 pixels.
+    for start, end in ((400, 408), (400, 440)):
+        pointer[0] = start
+        viewer._on_left_button_press()
+        pointer[0] = end
+        viewer._on_left_button_release()
+    viewer._on_left_button_release()  # Pressed somewhere else.
+    assert clicks == [(tool, (408, 400))]

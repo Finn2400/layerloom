@@ -92,6 +92,9 @@ class V65InteractiveQtInteractor(OwnScreenPixels, _V58.QtInteractor):
             self._owner._clear_hover_model_pick_cache()
             self._owner._move_camera_passthrough = False
             self._owner._gizmo_camera_passthrough = False
+            # PyVista attaches release observers to the current camera style, and
+            # every tool change replaces that style. Report the release directly.
+            self._owner._on_left_button_release()
 
     def mouseDoubleClickEvent(self, event):
         self.mousePressEvent(event)
@@ -264,6 +267,7 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
     def set_tool_mode(self, mode: str, *, center=None, radius=None):
         self.tool_mode = (mode or "normal").lower()
         self._clear_hover_model_pick_cache()
+        self._surface_place_cache.clear()
         if center is not None:
             self.gizmo_center = _V58.np.asarray(center, dtype=_V58.np.float64).reshape(3)
         if radius is not None and _V58.math.isfinite(radius):
@@ -320,7 +324,6 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
             self._v65_observer_ids = [
                 self.plotter.iren.add_observer("LeftButtonPressEvent", self._on_left_button_press),
                 self.plotter.iren.add_observer("MouseMoveEvent", self._on_mouse_move),
-                self.plotter.iren.add_observer("LeftButtonReleaseEvent", self._on_left_button_release),
                 self.plotter.iren.add_observer("RightButtonPressEvent", self._on_right_button_press),
                 self.plotter.iren.add_observer("KeyPressEvent", self._on_key_press),
             ]
@@ -366,24 +369,11 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
     def _display_to_plate_point(self, display_pos, *, qt_coords: bool = True):
         if not self.plotter:
             return None
-        renderer = self.plotter.renderer
-        if qt_coords:
-            x, y = self._qt_to_vtk_display(display_pos)
-        else:
-            x, y = float(display_pos[0]), float(display_pos[1])
-        points = []
-        for z in (0.0, 1.0):
-            renderer.SetDisplayPoint(x, y, z)
-            renderer.DisplayToWorld()
-            world = _V58.np.asarray(renderer.GetWorldPoint(), dtype=_V58.np.float64)
-            if abs(float(world[3])) <= 1e-12:
-                return None
-            points.append(world[:3] / world[3])
-        p0, p1 = points
-        ray = p1 - p0
-        if abs(float(ray[2])) <= 1e-12:
+        ray = self._display_ray(self._qt_to_vtk_display(display_pos) if qt_coords else display_pos)
+        if ray is None or abs(float(ray[1][2])) <= 1e-12:
             return None
-        return p0 + ray * (-p0[2] / ray[2])
+        start, direction = ray
+        return start + direction * (-start[2] / direction[2])
 
     def _interactor_display_pos(self):
         try:
@@ -1036,7 +1026,7 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
 
     def _on_left_button_press(self, *_args):
         pos = self._current_event_xy()
-        if self.tool_mode == "normal":
+        if self.tool_mode in {"normal", "surface", "plate"}:
             self._normal_click_press = _V58.np.asarray(pos, dtype=_V58.np.float64)
             return
         if self.tool_mode == "move":
@@ -1057,9 +1047,6 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
                 self._forward_camera_left_press()
                 return
             self._start_rotation_drag(axis_name, pick_pos, pos)
-            return
-        if self.tool_mode in {"surface", "plate"}:
-            return
 
     def _on_mouse_move(self, *_args):
         if (
@@ -1110,15 +1097,17 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
             ):
                 self.on_rotation_commit(rotation)
             return
-        if self.tool_mode in {"surface", "plate"}:
-            self._commit_surface_pick_at_display(self._current_event_xy())
+        press, self._normal_click_press = self._normal_click_press, None
+        if press is None:
             return
-        if self.tool_mode == "normal":
-            release = _V58.np.asarray(self._current_event_xy(), dtype=_V58.np.float64)
-            press = self._normal_click_press
-            self._normal_click_press = None
-            if press is not None and _V58.np.linalg.norm(release - press) <= 4.5:
-                self._handle_left_click(tuple(release))
+        # Dragging orbits the camera in View and in Place, so only a still pointer clicks.
+        release = _V58.np.asarray(self._current_event_xy(), dtype=_V58.np.float64)
+        if _V58.np.linalg.norm(release - press) > 4.5 * float(self.plotter.devicePixelRatioF()):
+            return
+        if self.tool_mode in {"surface", "plate"}:
+            self._commit_surface_pick_at_display(tuple(release))
+        elif self.tool_mode == "normal":
+            self._handle_left_click(tuple(release))
 
     def _on_right_button_press(self, *_args):
         self._handle_tool_cancel()
@@ -1306,11 +1295,14 @@ class EmbeddedPVViewerV65(_BASE_VIEWER):
 
     def set_part_annotations(self, actor_numbers, selected_names, show_numbers=True):
         """Identify preview actors without altering their geometry or material."""
-        self._part_actor_numbers = {str(name): str(number) for name, number in actor_numbers.items()}
-        self._selected_part_names = set(selected_names)
-        self._show_part_numbers = bool(show_numbers)
+        wanted = ({str(name): str(number) for name, number in actor_numbers.items()},
+                  set(selected_names), bool(show_numbers))
+        # Every brush stroke arrives here too, but changes neither numbers nor selection.
+        if wanted == (self._part_actor_numbers, self._selected_part_names, self._show_part_numbers):
+            return
+        self._part_actor_numbers, self._selected_part_names, self._show_part_numbers = wanted
         self.refresh_part_annotations()
-        if self.plotter is not None:
+        if self.plotter is not None and self.plotter.isVisible():
             self.plotter.render()
 
     def _set_point_labels_visible(self, visible):
@@ -1579,7 +1571,8 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
             return
         self._part_numbers_by_oid = _V58._build_part_number_map(self.model_objects)
         self.parts_table.setColumnCount(4)
-        self.parts_table.setHeaderLabels(["Part", "Hex", "Pattern", "#"])
+        shared = self._shared_paint_active()
+        self.parts_table.setHeaderLabels(["Part", "Paint" if shared else "Hex", "Pattern", "#"])
         header = self.parts_table.header()
         header.setSectionResizeMode(3, _V58.QtWidgets.QHeaderView.ResizeToContents)
         if header.visualIndex(3) != 0:
@@ -1612,8 +1605,9 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
 
     def _sync_part_annotations(self, *_args):
         viewer = self.viewer
+        # The viewer has to show this model already: from the shared workspace or from a preview file.
         if (not self.base_file or viewer is None or not hasattr(viewer, "set_part_annotations")
-                or self._preview_dataset_base_file != self.base_file):
+                or not (self._shared_paint_active() or self._preview_dataset_base_file == self.base_file)):
             return
         numbers = _V58._build_part_number_map(self.model_objects)
         selected_oid = self._current_selected_oid()
@@ -1969,6 +1963,7 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
         vtk_matrix = self.viewer._vtk_matrix(relative)
         for actor in self.viewer.actors_by_name.values():
             actor.SetUserMatrix(vtk_matrix)
+        self.viewer._surface_place_cache.clear()
         self._last_transform_plan = plan
         self.viewer.gizmo_center = plan.transformed_bounds.center.copy()
         self.viewer.gizmo_radius = max(float(max(plan.transformed_bounds.size)) * 0.72, 5.0)
@@ -2479,7 +2474,8 @@ def create_main_window():
             background: #4a4a4a;
             border: 1px solid #666666;
         }
-        QComboBox:disabled, QDoubleSpinBox:disabled, QSpinBox:disabled, QLineEdit:disabled {
+        QDoubleSpinBox:disabled, QSpinBox:disabled { color: #b8b8b8; }
+        QComboBox:disabled, QLineEdit:disabled {
             color: #b8b8b8;
             background: #2a2a2a;
             border: 1px solid #555555;

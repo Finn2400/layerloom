@@ -59,6 +59,7 @@ class Viewer:
         self.plotter = SimpleNamespace(render=lambda: None, camera=Camera(),
                                        reset_camera_clipping_range=lambda: None)
         self._scene_revision = 0
+        self._surface_place_cache = {}
     def _actor_dataset(self, actor):
         return actor.dataset
     def _vtk_matrix(self, matrix):

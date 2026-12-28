@@ -83,7 +83,6 @@ class SharedPaintWorkspace:
             self.mesh_index_by_oid = {}
             blocker = QtCore.QSignalBlocker(host.parts_table)
             host.parts_table.clear()
-            host.parts_table.setHeaderLabels(["Part", "Paint", "Pattern"])
             for index, mesh in enumerate(document.meshes):
                 oid = str(index + 1)
                 # Imported display names can already contain legacy ID markers.
@@ -105,7 +104,8 @@ class SharedPaintWorkspace:
             self.rebuild_scene(reset_camera=True)
             self.refresh_colors()
             self._paint_palette_changed(self.editor.palette_combo.currentText())
-            host._update_selected_part_summary(None)
+            host._part_number_source = None
+            host._sync_part_label_ui()
             host._sync_viewer_tool_mode()
             host._set_viewer_hint(None)
         finally:
@@ -202,6 +202,7 @@ class SharedPaintWorkspace:
                 actor.SetUserMatrix(None)
         viewer._clear_hover_model_pick_cache()
         viewer._rebuild_selection_outline()
+        viewer.refresh_part_annotations()
         viewer.plotter.reset_camera_clipping_range()
         self._render_if_visible()
 

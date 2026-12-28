@@ -29,9 +29,11 @@ def run(script: str, *, percent: int) -> dict:
 def test_qt_follows_the_display_scale(percent):
     found = run('''
 import json
+from PyQt5 import QtCore
 from layerloom.display_scale import start_qt
 app = start_qt([])
 assert start_qt([]) is app
+assert app.testAttribute(QtCore.Qt.AA_DisableWindowContextHelpButton)
 print(json.dumps({"ratio": app.devicePixelRatio(), "text": app.primaryScreen().logicalDotsPerInch()}))
 ''', percent=percent)
     # Text keeps its size beside everything else, because both are scaled together.
