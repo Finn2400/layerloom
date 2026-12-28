@@ -13,8 +13,10 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 try:
+    from .closed_solids import closed_solid
     from .tokens import PAT_TAG_RE
 except ImportError:
+    from closed_solids import closed_solid
     from tokens import PAT_TAG_RE
 
 PART, NEGATIVE, HELPER = "part", "negative", "helper"
@@ -60,30 +62,6 @@ def _plain(name: str | None) -> str:
 
 def _setting(element, key: str) -> str:
     return next((m.get("value", "") for m in element.findall("metadata") if m.get("key") == key), "")
-
-
-def closed_solid(vertices, faces):
-    """A manifold3d solid whose triangles remember their numbers, or None if it is not closed; and its identity."""
-    import manifold3d as mf
-    used, index = np.unique(faces, return_inverse=True)
-    points, triangles = np.asarray(vertices, dtype=np.float64)[used], index.reshape(-1, 3)
-    identity = mf.Manifold.reserve_ids(1)
-
-    def build(points, triangles):
-        numbers = np.flatnonzero((triangles != np.roll(triangles, 1, axis=1)).all(axis=1))
-        return mf.Manifold(mf.Mesh64(
-            np.ascontiguousarray(points), np.ascontiguousarray(triangles[numbers], dtype=np.uint64),
-            run_index=np.array([0, 3 * len(numbers)], dtype=np.uint64),
-            run_original_id=np.array([identity], dtype=np.uint32), face_id=numbers.astype(np.uint64)))
-
-    solid = build(points, triangles)
-    if solid.is_empty():  # Neighboring triangles may not share their corners.
-        points, index = np.unique(points, axis=0, return_inverse=True)
-        triangles = index.reshape(-1)[triangles]
-        solid = build(points, triangles)
-    if solid.volume() < 0:
-        solid = build(points, triangles[:, ::-1])
-    return (None, identity) if solid.is_empty() else (solid, identity)
 
 
 class NegativeParts:

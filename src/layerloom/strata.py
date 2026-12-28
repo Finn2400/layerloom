@@ -25,7 +25,7 @@ import math
 import numpy as np
 import trimesh
 
-from layerloom.negative_parts import closed_solid
+from layerloom.closed_solids import closed_solid
 
 # ---------------------------------------------------------------------
 # Internal helpers

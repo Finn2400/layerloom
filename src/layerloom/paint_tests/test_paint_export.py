@@ -116,26 +116,60 @@ def test_direct_assignment_only_uses_one_filament():
     assert all(len(row["token"]) == 1 for row in assign_palette(doc, mode="direct").values())
 
 
+def unusual_part(kind):
+    """Two boxes of 8 mm³ that share an edge, or one of them, with something unusual about the triangles."""
+    box = trimesh.creation.box((2, 2, 2))
+    vertices, faces = box.vertices, box.faces.copy()
+    if "boxes" in kind:
+        second = faces[:, ::-1] if "inside out" in kind else faces
+        vertices, faces = np.vstack([vertices, vertices + [2, 2, 0]]), np.vstack([faces, second + 8])
+    if "missing" in kind:
+        faces = faces[:-1]
+    if "turned" in kind:
+        faces[0] = faces[0][::-1]
+    if "no area" in kind:
+        faces = np.vstack([faces, faces[0][[0, 0, 1]]])
+    if "flat" in kind:
+        faces = np.vstack([faces[0], faces[0][::-1]])
+    if "one side" in kind:
+        faces = np.array([[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5], [0, 5, 1],
+                          [1, 2, 4], [2, 3, 5], [3, 4, 1], [4, 5, 2], [5, 1, 3]])
+    if "no shared corners" in kind:  # As in STL files.
+        vertices, faces = vertices[faces].reshape(-1, 3), np.arange(faces.size).reshape(-1, 3)
+    return trimesh.Trimesh(vertices, faces, process=False)
+
+
+@pytest.mark.parametrize("kind", ["a triangle is turned", "a triangle is turned, no shared corners",
+                                  "two boxes", "two boxes, one inside out, no shared corners",
+                                  "a triangle has no area", "two boxes and a triangle with no area"])
+def test_part_without_a_hole_is_exported_with_its_colors(tmp_path, kind):
+    def export(doc):
+        report = export_painted_3mf(doc, tmp_path / "part.3mf", pitch=1, layer_height=1)
+        assert_clean_report(report)
+        return report["source_meshes"][0], {row["token"]: row["volume_mm3"] for row in report["filaments"]}
+
+    doc = document(unusual_part(kind))
+    if "boxes" in kind:  # Each box has its own color.
+        doc.meshes[0].face_rgba[:12] = [58, 200, 220, 255]
+        doc.meshes[0].face_rgba[12:24] = [195, 25, 150, 255]
+        expected = {"c": 8, "m": 8}
+    else:
+        plain, expected = export(document(trimesh.creation.box((2, 2, 2))))
+        assert "repaired_surface" not in plain
+    source, volumes = export(doc)
+    assert source["repaired_surface"] and source["volume_mm3"] == pytest.approx(sum(expected.values()))
+    assert volumes == pytest.approx(expected)
+
+
 @pytest.mark.parametrize("kind, problem, hint", [
     ("a triangle is missing", "does not have a closed surface", ""),
-    ("a triangle is turned", "is partly turned inside out", ""),
-    ("two boxes share an edge", "touches itself along some edges",
+    ("the surface has only one side", "is partly turned inside out", ""),
+    ("two boxes and a turned triangle", "touches itself along some edges",
      ", so that these places overlap a little or stay apart"),
-    ("a triangle has no area", "contains triangles without an area", ""),
+    ("all of it is flat", "is completely flat", ""),
 ])
 def test_part_that_is_no_solid_is_rejected_in_plain_words_before_writing(tmp_path, kind, problem, hint):
-    mesh = trimesh.creation.box()
-    faces = mesh.faces.copy()
-    if kind == "a triangle is missing":
-        faces = faces[:-1]
-    elif kind == "a triangle is turned":
-        faces[0] = faces[0][::-1]
-    elif kind == "a triangle has no area":
-        faces = np.vstack([faces, faces[0][[0, 0, 1]]])
-    mesh = trimesh.Trimesh(mesh.vertices, faces, process=False)
-    if kind == "two boxes share an edge":
-        mesh = trimesh.util.concatenate([mesh, mesh.copy().apply_translation([1, 1, 0])])
-    doc = document(mesh)
+    doc = document(unusual_part(kind))
     doc.meshes[0].name = "cup__PAT_cmy__"
     path = tmp_path / "refused.3mf"
     with pytest.raises(ValueError) as refused:

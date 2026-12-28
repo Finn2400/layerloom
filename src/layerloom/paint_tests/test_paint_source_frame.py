@@ -77,26 +77,30 @@ def test_retry_joins_overlapping_parts_in_world_coordinates():
     np.testing.assert_allclose(solid.bounding_box(), [127, 127, 0, 129.5, 129, 2])
 
 
-def test_retry_rejects_unresolved_local_collision():
-    with pytest.raises(ValueError, match="float32"):
-        prepare(painted(split_box(2**-30).apply_translation([128, 128, 1])))
+@pytest.mark.parametrize("kind", ["points too close for single precision", "corners on one line"])
+def test_what_single_precision_cannot_hold_becomes_a_solid_in_double_precision(kind):
+    mesh = split_box(2**-30).apply_translation([128, 128, 1])
+    if kind == "corners on one line":
+        face = mesh.faces[(mesh.faces == 8).any(axis=1)][0]
+        mesh.vertices[8] = mesh.vertices[face[face != 8]].mean(axis=0)
+        assert mesh.is_volume and np.any(mesh.area_faces == 0)
+    doc = painted(mesh)
+    surface, solid, recipes, rows = prepare(doc)
+    assert rows[0]["repaired_surface"] and solid.volume() == pytest.approx(mesh.volume)
+    np.testing.assert_allclose(solid.bounding_box(), [127, 127, 0, 129, 129, 2])
+    np.testing.assert_array_equal(surface.triangles, mesh.triangles)
+    assert recipes.tolist() == ["#%02X%02X%02X" % tuple(rgb[:3]) for rgb in doc.meshes[0].face_rgba]
 
 
-def test_retry_rejects_real_zero_area_face():
-    mesh = split_box().apply_translation([128, 128, 1])
-    # Make a triangle collinear with three distinct vertices.
-    face = mesh.faces[(mesh.faces == 8).any(axis=1)][0]
-    mesh.vertices[8] = mesh.vertices[face[face != 8]].mean(axis=0)
-    assert mesh.is_volume and np.any(mesh.area_faces == 0)
-    with pytest.raises(ValueError, match="float32"):
-        prepare(painted(mesh))
-
-
-def test_opposite_face_pair_is_still_rejected():
+def test_wall_without_thickness_is_left_out():
+    box = trimesh.creation.box()
     pair = trimesh.Trimesh([[0, 0, 0], [1, 0, 0], [0, 1, 0]],
                            [[0, 1, 2], [2, 1, 0]], process=False)
-    with pytest.raises(ValueError, match="duplicate_faces"):
-        prepare(painted(trimesh.util.concatenate([trimesh.creation.box(), pair])))
+    doc = painted(trimesh.util.concatenate([pair, box]))
+    surface, solid, recipes, _ = prepare(doc)
+    assert solid.volume() == pytest.approx(1)
+    np.testing.assert_array_equal(surface.triangles, box.triangles)
+    assert recipes.tolist() == ["#%02X%02X%02X" % tuple(rgb[:3]) for rgb in doc.meshes[0].face_rgba[2:]]
 
 
 def test_stanford_bunny_plate_centered_030():

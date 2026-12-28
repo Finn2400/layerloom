@@ -143,8 +143,10 @@ features within a larger connected solid still follow midpoint sampling.
 The exterior is layer-stepped. XY material detail is limited by source triangles
 and the selected sampling pitch. The export audit records coordinate snapping
 (0.001 mm by default) and interface priority, bounded numerical cleanup, volume
-change, layer coverage, and float32 geometry checks. It rejects open or
-overlapping source solids, transparent colors, and invalid material geometry.
+change, layer coverage, and float32 geometry checks. It rejects source parts with
+holes, transparent colors, and invalid material geometry. A part without a hole
+may touch itself, be partly turned inside out, or contain triangles without an
+area: its bodies are separated and turned outward first.
 
 Use the exported layer height for **both first and subsequent slicer layers**,
 disable adaptive layer height, and keep all parts aligned. Color matching is an

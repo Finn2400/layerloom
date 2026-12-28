@@ -45,7 +45,7 @@ from collections import defaultdict
 from layerloom.contour_options import ContourOptions, add_contour_arguments, contour_options_from_args
 from layerloom.ingest import read_parts
 from layerloom.mesh_xml import read_outline, root_model_name
-from layerloom.negative_parts import closed_solid
+from layerloom.closed_solids import closed_solid
 from layerloom.normalize_3mf_import import normalize_3mf_import
 from layerloom.open_parts import LOG_MARK, open_parts_warning
 from layerloom.strata import slice_interval, slice_repeating

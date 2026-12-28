@@ -25,6 +25,7 @@ from scipy.sparse.csgraph import connected_components
 import shapely
 import trimesh
 
+from layerloom.closed_solids import ROUNDING, closed_solid, distance, facing_outward, separate_bodies, turns_around
 from layerloom.export import LeafMeshSpec, write_orca_multipart_3mf
 from layerloom.open_parts import plain_name
 from layerloom.palette_assignment import load_palette_entries, nearest_palette_entry
@@ -165,10 +166,9 @@ def _as_manifold(mesh: trimesh.Trimesh, label: str) -> mf.Manifold:
 
 
 def _local_source_solid(mesh, label, defects, control):
-    """Retry a precision-only edge collapse without changing the paint surface."""
-    error = f"{label}: source fails float32 geometry checks: {defects}"
+    """Retry a precision-only edge collapse without changing the paint surface. The solid is None if it is not one."""
     if not defects["zero_area_triangles"] or defects["duplicate_faces"]:
-        raise ValueError(error)
+        return None, None
 
     # Keep Z (layer phase) unchanged. Validate exactly the coordinates fed
     # to Manifold, then restore XY before combining or slicing any solids.
@@ -192,18 +192,18 @@ def _local_source_solid(mesh, label, defects, control):
         a, b, c = np.asarray(local.vertices)[faces.T]
         rounded = np.cross(b - a, c - a)
         if not np.all(np.einsum("ij,ij->i", original, rounded) > 0):
-            raise ValueError(error)
+            return None, None
     if not collapsed:
-        raise ValueError(error)
+        return None, None
 
     local_defects = mesh_defects(local)
     if control is not None:
         control.checkpoint()
     if any(local_defects.values()):
-        raise ValueError(f"{error}; local float32 checks: {local_defects}")
+        return None, None
     solid = _as_manifold(local, label).translate(origin)
     if solid.status() != mf.Error.NoError or solid.num_tri() != len(mesh.faces):
-        raise ValueError(f"{error}; local conversion did not retain the source triangles")
+        return None, None
     return solid, origin
 
 
@@ -238,21 +238,35 @@ def _bounds_and_volume(vertices: np.ndarray, faces: np.ndarray) -> tuple[np.ndar
     return np.array([low, high]), volume
 
 
-def _surface_problem(mesh: trimesh.Trimesh, label: str) -> str:
-    """Tell the user in plain words what keeps a part from being a solid."""
-    no_area = (mesh.faces == np.roll(mesh.faces, 1, axis=1)).any(axis=1)  # Two corners at the same point.
-    rest = trimesh.Trimesh(mesh.vertices, mesh.faces[~no_area], process=False)
-    hint = ""
+def _repaired_source(mesh: trimesh.Trimesh, vertices: np.ndarray, faces: np.ndarray,
+                     label: str) -> tuple[trimesh.Trimesh, np.ndarray, mf.Manifold]:
+    """Make a solid from a surface without a hole that is no plain solid as it is.
+
+    It may touch itself along edges, be partly turned inside out, or contain
+    triangles without an area. ``vertices`` and ``faces`` are the same surface
+    before welding. Returns the mesh of its bodies, the original number of every
+    triangle, and the solid. Raises an error in plain words if that fails.
+    """
+    def refused(problem: str, hint: str = "") -> ValueError:
+        return ValueError(f"“{plain_name(label)}” {problem}, so no printable file could be made. "
+                          f"Repair the model first, for example in a CAD program{hint}, then weave it again.")
+
+    welded = np.asarray(mesh.faces)
+    outward = facing_outward(np.asarray(mesh.vertices), welded)
+    if outward is not None:
+        points, triangles, numbers = separate_bodies(np.asarray(mesh.vertices), outward)
+        if not len(numbers):
+            raise refused("is completely flat")
+        turned = (outward != welded).any(axis=1)[:, None]
+        solid, _ = closed_solid(vertices, np.where(turned, faces[:, ::-1], faces))
+        if solid is not None and distance(solid, points, triangles) <= ROUNDING:
+            return trimesh.Trimesh(points, triangles, process=False), numbers, solid
+    rest = trimesh.Trimesh(mesh.vertices, welded[(welded != np.roll(welded, 1, axis=1)).all(axis=1)], process=False)
     if len(trimesh.grouping.group_rows(rest.edges_sorted, require_count=1)):
-        problem = "does not have a closed surface"
-    elif not rest.is_watertight:  # More than two triangles share an edge, as where two boxes touch.
-        problem, hint = "touches itself along some edges", ", so that these places overlap a little or stay apart"
-    elif not rest.is_winding_consistent:
-        problem = "is partly turned inside out"
-    else:
-        problem = "contains triangles without an area"
-    return (f"“{plain_name(label)}” {problem}, so no printable file could be made. "
-            f"Repair the model first, for example in a CAD program{hint}, then weave it again.")
+        raise refused("does not have a closed surface")
+    if rest.is_watertight and not rest.is_winding_consistent:
+        raise refused("is partly turned inside out")
+    raise refused("touches itself along some edges", ", so that these places overlap a little or stay apart")
 
 
 def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]], *,
@@ -293,31 +307,38 @@ def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]]
             control.checkpoint()
         mesh = trimesh.Trimesh(vertices=welded, faces=inverse[faces], process=False)
         mesh.remove_unreferenced_vertices()
-        if not mesh.is_watertight or not mesh.is_winding_consistent:
-            raise ValueError(_surface_problem(mesh, label))
-        if mesh.volume < 0:
+        welded_vertices = vertex_count - len(mesh.vertices)
+        solid, conversion = None, {}
+        closed = mesh.is_watertight and mesh.is_winding_consistent
+        if closed and mesh.volume < 0:
             mesh.invert()
-        if not mesh.is_volume:
-            raise ValueError(f"{label}: mesh has no positive solid volume")
+        closed = closed and mesh.is_volume
         volume = float(mesh.volume)
         mesh._cache.clear()  # These checks leave arrays several times the size of the mesh.
         if control is not None:
             control.checkpoint()
-        defects = mesh_defects(mesh)
-        if control is not None:
-            control.checkpoint()
-        conversion = {}
-        if any(defects.values()):
-            solid, origin = _local_source_solid(mesh, label, defects, control)
-            conversion = {"local_float32_origin_mm": origin.tolist(),
-                          "world_float32_defects": defects}
-        else:
-            solid = _as_manifold(mesh, label)
+        if closed:
+            defects = mesh_defects(mesh)
+            if control is not None:
+                control.checkpoint()
+            if any(defects.values()):
+                solid, origin = _local_source_solid(mesh, label, defects, control)
+                if solid is not None:
+                    conversion = {"local_float32_origin_mm": origin.tolist(),
+                                  "world_float32_defects": defects}
+            else:
+                solid = _as_manifold(mesh, label)
+        if solid is None:
+            mesh, numbers, solid = _repaired_source(mesh, vertices, faces, label)
+            rgba, volume, conversion = rgba[numbers], float(mesh.volume), {"repaired_surface": True}
+            mesh._cache.clear()
+            if control is not None:
+                control.checkpoint()
         surfaces.append(mesh)
         solids.append(solid)
         if part_solids is not None:
-            part_solids.append((solid, face_count, face_count + len(faces)))
-        face_count += len(faces)
+            part_solids.append((solid, face_count, face_count + len(mesh.faces)))
+        face_count += len(mesh.faces)
         recipes.append(_face_recipes(rgba, assignments))
         # Surface-connected shells include negative cavity walls. They are
         # retained in the source solid, but are not disconnected positive
@@ -347,7 +368,7 @@ def _source_geometry(document: Any, assignments: Mapping[str, Mapping[str, Any]]
                             "component_z_bounds_mm": [[row["bounds_mm"][0][2], row["bounds_mm"][1][2]]
                                                       for row in shell_rows if row["signed_volume_mm3"] > 0],
                             "surface_shells": shell_rows,
-                            "welded_vertices": int(vertex_count - len(mesh.vertices)),
+                            "welded_vertices": int(welded_vertices),
                             "volume_mm3": volume})
     if not surfaces:
         raise ValueError("The paint document contains no solid meshes")
@@ -667,15 +688,7 @@ def _interior_sample(mesh: trimesh.Trimesh, *, control: ExportControl | None = N
     for point in candidates:
         if control is not None:
             control.checkpoint()
-        vectors = triangles - point
-        lengths = np.linalg.norm(vectors, axis=2)
-        numerator = np.einsum("ij,ij->i", vectors[:, 0], np.cross(vectors[:, 1], vectors[:, 2]))
-        denominator = (np.prod(lengths, axis=1) +
-            np.einsum("ij,ij->i", vectors[:, 0], vectors[:, 1]) * lengths[:, 2] +
-            np.einsum("ij,ij->i", vectors[:, 1], vectors[:, 2]) * lengths[:, 0] +
-            np.einsum("ij,ij->i", vectors[:, 2], vectors[:, 0]) * lengths[:, 1])
-        winding = float(np.arctan2(numerator, denominator).sum() / (2 * np.pi))
-        if abs(winding - 1) < 1e-5:
+        if abs(float(turns_around(triangles, point).sum()) - 1) < 1e-5:
             return point * scale + center
     raise ValueError("Could not find a verified interior sample for a sub-layer component")
 
