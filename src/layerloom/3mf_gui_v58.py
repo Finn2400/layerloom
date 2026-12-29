@@ -1509,27 +1509,40 @@ except Exception as e:
 
 
 class PaletteSwatchButton(QtWidgets.QToolButton):
+    WIDTH = 50
+
     def __init__(self, entry: Dict[str, str], parent=None):
         super().__init__(parent)
         self.entry = dict(entry)
         self.setToolButtonStyle(QtCore.Qt.ToolButtonTextUnderIcon)
         self.setCursor(QtCore.Qt.PointingHandCursor)
         self.setAutoRaise(True)
-        self.setIconSize(QtCore.QSize(52, 52))
-        self.setFixedSize(70, 82)
+        self.setIconSize(QtCore.QSize(46, 22))
+        self.setFixedSize(self.WIDTH, 40)
         self.setSizePolicy(QtWidgets.QSizePolicy.Fixed, QtWidgets.QSizePolicy.Fixed)
         self.setText(self.entry["token"])
+        self.setToolTip(f"{self.entry['token']} · {self.entry['hex']}")
         self.setStyleSheet(
             "QToolButton { color: #f2f2f2; padding: 1px; border: none; font-size: 9px; font-weight: 400; }"
-            "QToolButton:hover { background: rgba(255, 255, 255, 0.08); border-radius: 6px; }"
+            "QToolButton:hover { background: rgba(255, 255, 255, 0.16); border-radius: 4px; }"
         )
-        pix = QtGui.QPixmap(52, 52)
+        pix = QtGui.QPixmap(46, 22)
         pix.fill(QtGui.QColor(self.entry["hex"]))
         painter = QtGui.QPainter(pix)
         painter.setPen(QtGui.QPen(QtGui.QColor("#8a8a8a")))
-        painter.drawRect(0, 0, 51, 51)
+        painter.drawRect(0, 0, 45, 21)
         painter.end()
         self.setIcon(QtGui.QIcon(pix))
+
+
+class PaletteScrollArea(QtWidgets.QScrollArea):
+    """Shows as many colors side by side as fit."""
+
+    resized = QtCore.Signal()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.resized.emit()
 
 
 class OverlayHostWidget(QtWidgets.QWidget):
@@ -2195,16 +2208,18 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         req_row.addStretch(1)
         palette_layout.addLayout(req_row)
 
-        self.palette_scroll = QtWidgets.QScrollArea()
+        self.palette_scroll = PaletteScrollArea()
         self.palette_scroll.setWidgetResizable(True)
         self.palette_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         self.palette_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self._palette_swatches, self._palette_columns = [], 0
         self.palette_inner = QtWidgets.QWidget()
         self.palette_grid = QtWidgets.QGridLayout(self.palette_inner)
         self.palette_grid.setContentsMargins(0, 0, 0, 0)
         self.palette_grid.setHorizontalSpacing(8)
         self.palette_grid.setVerticalSpacing(10)
         self.palette_scroll.setWidget(self.palette_inner)
+        self.palette_scroll.resized.connect(self._arrange_palette_swatches)
         palette_layout.addWidget(self.palette_scroll, 1)
 
         self.rot_x_spin = self._make_rotation_spin()
@@ -2497,19 +2512,37 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             widget = item.widget()
             if widget:
                 widget.deleteLater()
+        self._palette_swatches, self._palette_columns = [], 0
         self.palette_count_label.setText(f"{len(self.current_palette)} colors")
         if not self.current_palette:
             empty = QtWidgets.QLabel("No palette entries match these filters.")
             empty.setObjectName("muted")
-            self.palette_grid.addWidget(empty, 0, 0)
+            self.palette_inner.setMinimumHeight(0)
+            self.palette_grid.addWidget(empty, 0, 0, 1, -1)
             return
-        cols = 5  # As many as fit beside the scroll bar when the column is at its narrowest.
-        for idx, entry in enumerate(self.current_palette):
+        for entry in self.current_palette:
             btn = PaletteSwatchButton(entry)
             btn.clicked.connect(lambda _checked=False, e=entry: self._assign_selected(e))
-            row, col = divmod(idx, cols)
-            self.palette_grid.addWidget(btn, row, col)
-        self.palette_grid.setRowStretch((len(self.current_palette) // cols) + 1, 1)
+            self._palette_swatches.append(btn)
+        self._arrange_palette_swatches()
+
+    def _arrange_palette_swatches(self):
+        """Put the colors into as many columns as fit, and all the free space to the right of and below them."""
+        grid, swatches = self.palette_grid, self._palette_swatches
+        gap = grid.horizontalSpacing()
+        cols = max(1, (self.palette_scroll.viewport().width() + gap) // (PaletteSwatchButton.WIDTH + gap))
+        if not swatches or (cols == self._palette_columns and grid.count() == len(swatches)):
+            return
+        grid.setColumnStretch(self._palette_columns, 0)
+        grid.setRowStretch(grid.rowCount() - 1, 0)
+        for idx, btn in enumerate(swatches):
+            grid.addWidget(btn, *divmod(idx, cols))
+        grid.setColumnStretch(cols, 1)
+        grid.setRowStretch((len(swatches) - 1) // cols + 1, 1)
+        self._palette_columns = cols
+        # The scroll area asks for the new height right away, also in the middle of a resize.
+        grid.activate()
+        self.palette_inner.setMinimumHeight(grid.minimumSize().height())
 
     def _filter_by_required_letters(self, entries, required: set):
         if not required:

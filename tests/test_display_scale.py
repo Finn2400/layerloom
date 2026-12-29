@@ -86,6 +86,18 @@ for _ in range(3):
 column = window.findChild(QtWidgets.QScrollArea, "sidebarScroll")
 column.verticalScrollBar().setValue(column.verticalScrollBar().maximum())
 app.processEvents()
+swatches = window._palette_swatches
+found["columns"] = window._palette_columns
+found["rows apart"] = all(b.y() - a.y() >= a.height() for a, b in zip(swatches, swatches[window._palette_columns:]))
+window.req_buttons["m"].click()
+found["filtered"] = [len(window._palette_swatches), all("m" in b.entry["token"] for b in window._palette_swatches)]
+window.req_buttons["g"].click()  # No recipe has green as long as green is not added.
+found["no match"] = len(window._palette_swatches)
+window.add_green_checkbox.click()
+found["green added"] = len(window._palette_swatches) > 0
+window.req_buttons["m"].click(), window.req_buttons["g"].click(), window.add_green_checkbox.click()
+app.sendPostedEvents(None, QtCore.QEvent.DeferredDelete)  # The colors shown before.
+app.processEvents()
 found["cut off"] = [
     button.text() for button in window.findChildren(QtWidgets.QAbstractButton)
     if button.isVisible() and button.text() and type(button).__name__ != "PaletteSwatchButton"
@@ -97,7 +109,11 @@ tools, camera = window.viewer_top_overlay.geometry(), window.camera_overlay.geom
 found["panels apart"] = not tools.intersects(camera) and window.viewer_host.rect().contains(tools.united(camera))
 print(json.dumps(found))
 ''', percent=150)
-    assert found == {"opens on the screen": True, "cut off": [], "colors in view": True, "panels apart": True}
+    columns, filtered = found.pop("columns"), found.pop("filtered")
+    assert columns >= 6
+    assert filtered[0] > 0 and filtered[1]
+    assert found == {"opens on the screen": True, "rows apart": True, "no match": 0, "green added": True,
+                     "cut off": [], "colors in view": True, "panels apart": True}
 
 
 def test_the_3d_view_follows_its_window_to_another_screen():

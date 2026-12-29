@@ -19,7 +19,7 @@ from typing import Dict, List, Tuple
 
 from layerloom.example_assets import DEFAULT_GUI_EXAMPLE, find_example_file
 from layerloom.palette_utils import build_layer_fraction_palette, corrected_hex, get_preset_spec
-from layerloom.tokens import ALL_TOKENS, BASE_TOKENS, token_is_valid
+from layerloom.tokens import ALL_TOKENS, BASE_TOKENS, TOKEN_DISPLAY_NAMES, token_is_valid
 
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -197,62 +197,43 @@ class QtAssignColorsApp(_V61.QtAssignColorsApp):
             except Exception:
                 pass
 
-        def make_toggle(text: str, tip: str):
-            btn = _V58.QtWidgets.QToolButton()
-            btn.setText(text)
-            btn.setToolTip(tip)
-            btn.setCheckable(True)
-            btn.setAutoRaise(False)
-            btn.toggled.connect(self._on_expanded_palette_toggle)
-            return btn
+        def make_row(title: str, letters: str, tip: str, changed):
+            """One short button for each filament. Its line has the color, and its tool tip the name."""
+            row = _V58.QtWidgets.QHBoxLayout()
+            row.setSpacing(4)
+            label = _V58.QtWidgets.QLabel(title)
+            label.setObjectName("muted")
+            label.setMinimumWidth(82)  # Both rows start at the same place.
+            row.addWidget(label)
+            buttons = {}
+            for letter in letters:
+                name = TOKEN_DISPLAY_NAMES[letter]
+                btn = _V58.QtWidgets.QToolButton()
+                btn.setText(letter.upper())
+                btn.setToolTip(f"{name.capitalize()}: {tip.format(name)}")
+                btn.setAccessibleName(f"{title}: {name}")
+                btn.setCheckable(True)
+                btn.setFixedSize(28, 26)
+                color = _V58.TOKEN_HEX[letter]
+                line = "#777777" if letter == "k" else color  # Black would not show on the dark window.
+                text = "#ffffff" if letter in "mkv" else "#111111"
+                btn.setStyleSheet(
+                    "QToolButton { background: #303030; color: #f2f2f2; padding: 0px; border: 1px solid #4a4a4a; "
+                    f"border-bottom: 3px solid {line}; border-radius: 4px; }}"
+                    "QToolButton:hover { background: #454545; }"
+                    f"QToolButton:checked {{ background: {color}; color: {text}; border: 2px solid #ffffff; }}")
+                btn.toggled.connect(changed)
+                row.addWidget(btn)
+                buttons[letter] = btn
+            row.addStretch(1)
+            return row, buttons
 
-        add_row = _V58.QtWidgets.QGridLayout()
-        add_row.setSpacing(6)
-        add_label = _V58.QtWidgets.QLabel("Optional colors")
-        add_label.setObjectName("muted")
-        add_row.addWidget(add_label, 0, 0, 1, 3)
-        self.add_black_checkbox = make_toggle("K · Black", "Add recipes that can use black filament.")
-        self.add_white_checkbox = make_toggle("W · White", "Add recipes that can use white filament.")
-        self.add_gray_checkbox = make_toggle("N · Gray", "Add recipes that can use gray filament.")
-        self.add_orange_checkbox = make_toggle("O · Orange", "Add recipes that can use orange filament.")
-        self.add_violet_checkbox = make_toggle("V · Violet", "Add recipes that can use violet filament.")
-        self.add_green_checkbox = make_toggle("G · Green", "Add recipes that can use green filament.")
-        for index, btn in enumerate((
-            self.add_black_checkbox,
-            self.add_white_checkbox,
-            self.add_gray_checkbox,
-            self.add_orange_checkbox,
-            self.add_violet_checkbox,
-            self.add_green_checkbox,
-        )):
-            add_row.addWidget(btn, 1 + index // 3, index % 3)
-
-        req_row = _V58.QtWidgets.QGridLayout()
-        req_row.setSpacing(6)
-        req_label = _V58.QtWidgets.QLabel("Show recipes containing all selected colors")
-        req_label.setObjectName("muted")
-        req_row.addWidget(req_label, 0, 0, 1, 3)
-        self.req_buttons = {}
-        for index, (letter, tip) in enumerate((
-            ("C", "Require cyan"),
-            ("M", "Require magenta"),
-            ("Y", "Require yellow"),
-            ("K", "Require black"),
-            ("W", "Require white"),
-            ("N", "Require gray"),
-            ("O", "Require orange"),
-            ("V", "Require violet"),
-            ("G", "Require green"),
-        )):
-            btn = _V58.QtWidgets.QToolButton()
-            color_name = tip.removeprefix("Require ")
-            btn.setText(f"{letter} · {color_name.capitalize()}")
-            btn.setToolTip(f"Show only recipes that include {color_name}.")
-            btn.setCheckable(True)
-            btn.setAutoRaise(False)
-            btn.toggled.connect(self._on_req_letters_toggle)
-            req_row.addWidget(btn, 1 + index // 3, index % 3)
-            self.req_buttons[letter.lower()] = btn
+        add_row, added = make_row("Also use", "kwnovg", "add recipes that can use {} filament.",
+                                  self._on_expanded_palette_toggle)
+        for letter, btn in added.items():
+            setattr(self, f"add_{TOKEN_DISPLAY_NAMES[letter]}_checkbox", btn)
+        req_row, self.req_buttons = make_row("Must contain", "cmykwnovg", "show only recipes that include {}.",
+                                             self._on_req_letters_toggle)
 
         insert_at = palette_layout.indexOf(self.palette_scroll)
         if insert_at < 0:

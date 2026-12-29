@@ -23,6 +23,7 @@ Fixed:
 - Shows part numbers and the mark around the selected part again for every opened 3MF, STL and paint project.
 - Brush, Erase and Area select follow fast strokes without gaps, and color exactly the triangle under the pointer.
 - "Discard changes" no longer leaves the project marked as changed.
+- Shows many more palette colors at once: smaller color tiles in as many columns as fit, and one short button for each filament in the two filter rows.
 - Shows the arrows of number fields, the exact paint color on the color button, and no leftover lines in the toolbar or "?" buttons in Windows title bars.
 
 Faster, with less memory:

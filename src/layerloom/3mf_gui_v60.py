@@ -488,8 +488,8 @@ class QtAssignColorsApp(_V58.QtAssignColorsApp):
     def __init__(self):
         self._selection_sync_guard = False
         super().__init__()
-        self.palette_grid.setHorizontalSpacing(6)
-        self.palette_grid.setVerticalSpacing(8)
+        self.palette_grid.setHorizontalSpacing(4)
+        self.palette_grid.setVerticalSpacing(4)
         self.palette_grid.setContentsMargins(0, 0, 0, 0)
 
     def _normalize_incoming_3mf(self, path: str, title: str) -> str | None:
