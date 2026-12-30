@@ -151,12 +151,7 @@ class QtAssignColorsApp(_V60.QtAssignColorsApp):
             self._select_part_by_oid(previous_sel, flash=False)
 
         if use_streaming_metadata:
-            pkg_mb = _V58._bytes_to_mb((self.large_model_info or {}).get("package_bytes"))
-            model_mb = _V58._bytes_to_mb(model_bytes)
-            self.transform_info_label.setText(
-                f"Streaming large-model preview | package {pkg_mb:.1f} MB | model XML {model_mb:.1f} MB"
-            )
-            self.transform_info_label.setStyleSheet("color: #8fd3ff;")
+            self._set_streaming_preview_readout(model_bytes)
             self.status_bar.showMessage("Streaming large-model preview…", 5000)
 
         if self.base_file and not self._transform_is_default_now() and not self.large_model_mode:
@@ -183,23 +178,8 @@ class QtAssignColorsApp(_V60.QtAssignColorsApp):
     def _set_streaming_preview_readout(self, model_bytes: int) -> None:
         pkg_mb = _V58._bytes_to_mb((self.large_model_info or {}).get("package_bytes"))
         model_mb = _V58._bytes_to_mb(model_bytes)
-        self.transform_info_label.setText(
-            f"Streaming large-model preview | package {pkg_mb:.1f} MB | model XML {model_mb:.1f} MB"
-        )
-        self.transform_info_label.setStyleSheet("color: #8fd3ff;")
-
-    def _refresh_status_summary(self):
-        super()._refresh_status_summary()
-        if not self.streaming_preview_mode:
-            return
-        try:
-            current = self.toolbar_status_label.text()
-            current = current.replace("  |  Safety mode", "")
-            if "Streaming preview" not in current:
-                current += "  |  Streaming preview"
-            self.toolbar_status_label.setText(current)
-        except Exception:
-            pass
+        self._set_placement_notice(
+            f"Streaming large-model preview | package {pkg_mb:.1f} MB | model XML {model_mb:.1f} MB", "#8fd3ff")
 
     def _hide_gizmo_overlay(self):
         self._rotation_preview_base_matrix = None
@@ -256,7 +236,6 @@ class QtAssignColorsApp(_V60.QtAssignColorsApp):
             self.pending_rotation_matrix = _V58.rotation_matrix_xyz(values[0], values[1], values[2])
         self._rotation_preview_base_matrix = None
         self._update_transform_flags()
-        self._refresh_layer_height_preview()
         if self.viewer is not None:
             self._apply_streaming_actor_transform()
         self._refresh_transform_readout(self._last_transform_plan)

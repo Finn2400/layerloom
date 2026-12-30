@@ -85,6 +85,7 @@ class DesktopController(QtCore.QObject):
         if example_action is not None:
             example_action.triggered.disconnect(window._on_load_example)
             example_action.triggered.connect(self.try_benchy_example)
+            window.examples_menu.addAction("Color cubes example", self.try_example)
         window._on_load_example = self.try_benchy_example
         menu = window.menuBar().addMenu("Help")
         menu.addAction("Try the CMY cubes example", self.try_example)
@@ -176,8 +177,7 @@ class DesktopController(QtCore.QObject):
             previous.cleanup()
         self.result_dock.hide()
         if filename == "tutorial_cmy_benchy_cutup.3mf":
-            message = ("Benchy ready — larger example. Export uses 0.16 mm layers and a "
-                       "4,096 MiB memory budget. Allow extra time for conversion.")
+            message = "Benchy ready. It is a larger example, so weaving takes longer."
         else:
             message = ("Example ready. Choose Weave to create printable material parts, "
                        "or turn on Paint to color a surface.")

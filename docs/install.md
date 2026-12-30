@@ -51,8 +51,8 @@ open the Mac app.
 
 Loading an example keeps the current mode. To demonstrate surface painting,
 turn on **Paint** in the main toolbar, select a surface, choose a color, click
-**Apply paint**, and try Undo and Redo. Save an editable `.llpaint` project with **Save paint…**
-and reopen it with **Open…**. Export a separate `.3mf` for your slicer; it contains
+**Apply paint**, and try Undo and Redo. Save an editable `.llpaint` project with **Save**
+and reopen it with **Open**. Export a separate `.3mf` for your slicer; it contains
 filament geometry rather than editable face-paint annotations. Follow the
 [Paint tutorial](tutorial.md) for the full sequence.
 

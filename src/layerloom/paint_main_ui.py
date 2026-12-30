@@ -20,16 +20,37 @@ import numpy as np
 from qtpy import QtCore, QtGui, QtWidgets
 
 
-_PAINT_ACTION_LABELS = {
-    "Open 3MF…": "Open model or paint project…",
-    "Open GLB…": "Open another model…",
-    "Save Labeled 3MF…": "Save paint project…",
-    "Open 3MF": "Open…",
-    "Open GLB": "Open model…",
-    "Save Labeled 3MF": "Save paint…",
-    "Weave": "Weave",
-    "Preview 3D": "Fit view",
-}
+_MODE_STYLE = """
+QToolButton { background: #303030; color: #e9e9e9; border: 1px solid #4a4a4a; padding: 5px 14px; }
+QToolButton:hover { background: #3a3a3a; }
+QToolButton:checked { background: #28648c; color: white; border-color: #80bce5; font-weight: 700; }
+"""
+
+
+def _turn_icon(forward):
+    """An arrow that turns back for Undo, and the other way for Redo."""
+    icon = QtGui.QIcon()
+    for mode, color in ((QtGui.QIcon.Normal, "#e9e9e9"), (QtGui.QIcon.Disabled, "#6a6a6a")):
+        pixmap = QtGui.QPixmap(72, 72)
+        pixmap.fill(QtCore.Qt.transparent)
+        painter = QtGui.QPainter(pixmap)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        painter.scale(4, 4)
+        if forward:
+            painter.translate(18, 0)
+            painter.scale(-1, 1)
+        painter.setPen(QtGui.QPen(QtGui.QColor(color), 1.8, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+        path = QtGui.QPainterPath(QtCore.QPointF(6.5, 3))
+        path.lineTo(3, 6.5)
+        path.lineTo(6.5, 10)
+        path.moveTo(3, 6.5)
+        path.lineTo(10.5, 6.5)
+        path.arcTo(QtCore.QRectF(6.5, 6.5, 8, 8), 90, -180)
+        path.lineTo(7, 14.5)
+        painter.drawPath(path)
+        painter.end()
+        icon.addPixmap(pixmap, mode)
+    return icon
 
 
 class PaintWorkspaceHostMixin:
@@ -59,25 +80,6 @@ class PaintWorkspaceHostMixin:
         from .paint_workspace import SharedPaintWorkspace
         self._arrange_toolbars = list(self.findChildren(QtWidgets.QToolBar))
         self._arrange_window_title = self.windowTitle()
-        self._workspace_action_labels = [
-            (action, action.text()) for action in self.findChildren(QtWidgets.QAction)
-            if action.text() in _PAINT_ACTION_LABELS
-        ]
-        self._arrange_action_enabled = {action: action.isEnabled() for action, _ in self._workspace_action_labels}
-        self._arrange_toolbar_visibility = {
-            action: action.isVisible() for toolbar in self._arrange_toolbars for action in toolbar.actions()
-        }
-        self._arrange_only_toolbar_actions = [
-            action for action in self._arrange_toolbar_visibility
-            if isinstance(action, QtWidgets.QWidgetAction) or action.isSeparator()
-            or action.text() in {"Open GLB", "Load Example"}
-        ]
-        # Source-color settings now live in the per-file Advanced tab.
-        for action in self._arrange_toolbar_visibility:
-            widget = action.defaultWidget() if isinstance(action, QtWidgets.QWidgetAction) else None
-            if widget is self.glb_colors_spin or (isinstance(widget, QtWidgets.QLabel) and widget.text() == "GLB colors"):
-                action.setVisible(False)
-                self._arrange_toolbar_visibility[action] = False
         arrange = self.centralWidget()
         tabs = QtWidgets.QTabWidget(self)
         # Move directly between parents in the same top-level window. Detaching
@@ -95,9 +97,11 @@ class PaintWorkspaceHostMixin:
         workspace = QtWidgets.QWidget(self)
         layout = QtWidgets.QVBoxLayout(workspace)
         layout.setContentsMargins(8, 4, 8, 0)
+        # Only for imported colors that need an explanation.
         self.workflow_hint = QtWidgets.QLabel()
         self.workflow_hint.setObjectName("weaveWorkflowHint")
         self.workflow_hint.setWordWrap(True)
+        self.workflow_hint.hide()
         layout.addWidget(self.workflow_hint)
         layout.addWidget(tabs, 1)
         self.setCentralWidget(workspace)
@@ -116,7 +120,9 @@ class PaintWorkspaceHostMixin:
         self._paint_history_actions = [editor.undo_action, editor.redo_action]
         self._paint_shortcuts = {action: action.shortcut() for action in self._paint_history_actions}
         for action in self._paint_history_actions:
-            self._main_toolbar.addAction(action)
+            self._main_toolbar.insertAction(self._toolbar_space, action)
+        editor.undo_action.setIcon(_turn_icon(False))
+        editor.redo_action.setIcon(_turn_icon(True))
         editor.export_action.changed.connect(self._sync_paint_host_actions)
         editor.save_action.changed.connect(self._sync_paint_host_actions)
         self._shared_paint_workspace = SharedPaintWorkspace(self, editor)
@@ -167,60 +173,31 @@ class PaintWorkspaceHostMixin:
     def _sync_paint_host_actions(self):
         paint = self._paint_active() or self._shared_paint_active()
         editor = self.paint_panel.editor
-        for action, original in self._workspace_action_labels:
-            if original == "Weave":
-                action.setEnabled(editor.export_action.isEnabled() if paint else self._arrange_action_enabled[action])
-            elif original.startswith("Save Labeled 3MF"):
-                action.setEnabled(editor.save_action.isEnabled() if paint else self._arrange_action_enabled[action])
-
-    def _hide_extra_separators(self):
-        """Hidden settings leave their lines behind; show one between two groups."""
-        for toolbar in self._arrange_toolbars:
-            group, line = False, None
-            for action in toolbar.actions():
-                if action.isSeparator():
-                    line = action if group and action.isVisible() and line is None else line
-                    action.setVisible(False)
-                elif action.isVisible():
-                    if line is not None:
-                        line.setVisible(True)
-                    group, line = True, None
+        for action in (self._weave_action, self._weave_menu_action):
+            action.setEnabled(editor.export_action.isEnabled() if paint else True)
+        for action in (self._save_action, self._save_menu_action):
+            action.setEnabled(editor.save_action.isEnabled() if paint else True)
 
     def _workspace_changed(self, index):
         paint = self._paint_active()
         shared = self._shared_paint_active()
         for toolbar in self._arrange_toolbars:
             toolbar.show()
-        for action in self._arrange_only_toolbar_actions:
-            legacy_setting = isinstance(action, QtWidgets.QWidgetAction)
-            action.setVisible(False if paint or (shared and legacy_setting)
-                              else self._arrange_toolbar_visibility[action])
-        for action, original in self._workspace_action_labels:
-            action.setText(_PAINT_ACTION_LABELS[original] if paint or shared or original == "Weave" else original)
+        for action in self._weave_setting_actions:
+            action.setVisible(bool(self.base_file) and not (paint or shared))
+        self._save_action.setToolTip(
+            "Save an editable paint project." if paint or shared
+            else "Save the full model with its position, rotation, scale and colors as a labeled 3MF.")
+        self._refresh_action.setText("Fit view" if paint else "Refresh 3D")
         for action in self._paint_history_actions:
             action.setVisible(paint or shared)
             action.setShortcut(self._paint_shortcuts[action] if paint or shared else QtGui.QKeySequence())
-        self._hide_extra_separators()
         self._sync_paint_host_actions()
-        if hasattr(self, "_paint_action"):
-            self._paint_action.setChecked(paint)
-            self._paint_action.setText("Back to build plate" if paint else "Paint")
-            button = self._main_toolbar.widgetForAction(self._paint_action)
-            if button is not None:
-                button.setStyleSheet(
-                    "QToolButton { background: #28648c; color: white; border: 1px solid #80bce5; "
-                    "border-radius: 5px; padding: 5px 14px; font-weight: 700; } "
-                    "QToolButton:hover { background: #347fab; }"
-                    if paint else "")
-            self._paint_action.setToolTip(
-                "Return to the build plate and choose whether to keep or discard your paint changes."
-                if paint else "Paint areas of the model before weaving.")
-        self.workflow_hint.setText(
-            "Choose a color and paint the model, then press Weave. "
-            "Back to build plate lets you keep or discard your edits."
-            if paint else
-            "Select or paint the colors, then press Weave to create your printable 3MF.")
-        if not paint and getattr(self, '_glb_geometry_issues', []):
+        self._paint_action.setChecked(paint)
+        self._arrange_action.setChecked(not paint)
+        issues = not paint and bool(self._glb_geometry_issues)
+        self.workflow_hint.setVisible(issues)
+        if issues:
             self.workflow_hint.setText(
                 "Select colors, then press Weave. Surface colors extend into the solid; the exterior follows printer layers."
                 if self._glb_surface_partition_supported else
@@ -239,9 +216,6 @@ class PaintWorkspaceHostMixin:
                     self._paint_pending_source = None
             self.paint_panel.editor.plotter.setFocus(QtCore.Qt.OtherFocusReason)
         else:
-            menu = getattr(self.paint_panel.editor, "tool_settings_menu", None)
-            if menu is not None:
-                menu.hide()
             self.setWindowTitle(self._arrange_window_title)
             self._refresh_status_summary()
             if shared:
@@ -425,7 +399,9 @@ class PaintWorkspaceHostMixin:
         if self._paint_active() or self._shared_paint_active():
             if self._shared_paint_active() and not self._ensure_transform_preview_current():
                 return
-            return self.paint_panel.editor.export_dialog()
+            self.paint_panel.editor.export_dialog()
+            self._refresh_model_info()
+            return
         return super()._on_weave()
 
     def _on_preview(self):
@@ -451,26 +427,44 @@ class PaintWorkspaceHostMixin:
 
     def _build_toolbar(self):
         super()._build_toolbar()
-        toolbar = next(iter(self.findChildren(QtWidgets.QToolBar)), None)
-        if toolbar is not None:
-            self._main_toolbar = toolbar
-            action = QtWidgets.QAction("Paint", self)
-            action.setObjectName("paintMode")
+        self._arrange_action = QtWidgets.QAction("Arrange", self)
+        self._arrange_action.setToolTip("Place the model and give each part a color.")
+        self._paint_action = QtWidgets.QAction("Paint", self)
+        self._paint_action.setObjectName("paintMode")
+        self._paint_action.setToolTip("Paint areas of the model. Going back to Arrange, you can keep or discard the paint.")
+        self._mode_actions = QtWidgets.QActionGroup(self)
+        for action, paint in ((self._arrange_action, False), (self._paint_action, True)):
             action.setCheckable(True)
-            action.setToolTip("Toggle surface painting. Paint and Arrange share the same model, colors and placement.")
-            action.triggered.connect(self._set_paint_mode)
-            toolbar.insertAction(toolbar.actions()[0] if toolbar.actions() else None, action)
-            self._paint_action = action
+            action.triggered.connect(lambda _checked, paint=paint: self._set_paint_mode(paint))
+            self._mode_actions.addAction(action)
+            self._main_toolbar.insertAction(self._open_action, action)
+            self._main_toolbar.widgetForAction(action).setStyleSheet(_MODE_STYLE)
+        self._arrange_action.setChecked(True)
+        self._main_toolbar.insertSeparator(self._open_action)
 
     def _set_paint_mode(self, enabled):
         if enabled:
             self._open_paint_editor()
-        elif self.workspace_tabs is not None:
+        elif self._paint_active():
             if not self._finish_paint_session():
                 self._paint_action.setChecked(True)
                 return
             self.workspace_tabs.setCurrentIndex(1)
             self._shared_paint_workspace.refresh_colors()
+
+    def _layer_height_in_use(self):
+        if self._shared_paint_active():
+            return self.paint_panel.editor.export_layer_height()
+        return super()._layer_height_in_use()
+
+    def _filaments_in_use(self):
+        if not self._shared_paint_active():
+            return super()._filaments_in_use()
+        editor = self.paint_panel.editor
+        if editor.mapping_mode_combo.currentData() == "source":
+            return None  # One material for each color, not one of the known filaments.
+        # Painted areas have a recipe only after the colors were assigned to the palette.
+        return set("".join(entry["token"] for entry in editor._mapping.values())) or super()._filaments_in_use()
 
     def _begin_paint_session(self):
         editor = self.paint_panel.editor

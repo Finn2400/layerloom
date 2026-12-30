@@ -61,7 +61,7 @@ def _wait_for_document_load(window):
 
 def _click_paint_mode(window, enabled):
     if window._paint_active() != enabled:
-        button = window._main_toolbar.widgetForAction(window._paint_action)
+        button = window._main_toolbar.widgetForAction(window._paint_action if enabled else window._arrange_action)
         assert button is not None and button.isVisible() and button.isEnabled()
         QtTest.QTest.mouseClick(button, QtCore.Qt.LeftButton)
         QtWidgets.QApplication.processEvents()
@@ -333,7 +333,7 @@ def test_benchy_export_budget_is_visible_and_does_not_leak_to_other_models(deskt
     assert controller.try_benchy_example()
     assert not window._paint_active() and not window._paint_action.isChecked()
     assert "larger example" in window.status_bar.currentMessage()
-    assert "4,096 MiB" in window.status_bar.currentMessage()
+    assert "0.16 mm layers · filaments C, M, Y" in window.model_info_label.text()
     window._on_weave()
     project = tmp_path / "saved benchy.llpaint"
     save_paint_document(editor.document, project)

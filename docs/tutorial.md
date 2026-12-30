@@ -2,24 +2,25 @@
 
 This guide covers LayerLoom **0.6.4a8** and the current source build.
 
-Start with the bundled Benchy using **Load example**, or use the smaller CMY cubes
-from the Help menu for a faster test. You do not need a separate model download.
+Start with the bundled Benchy using **Load example**, or use the smaller color cubes
+from the menu beside **Open** for a faster test. You do not need a separate model download.
 A slicer is needed after LayerLoom creates the printable 3MF.
 
 ## Open and inspect a model
 
 1. Open LayerLoom using the [installation guide](install.md). LayerLoom
    starts in **Arrange**, with a pixelated Benchy design on the empty build plate.
-2. Click **Load example** for the colored Benchy, or **Help → Try the CMY cubes example**
+2. Click **Load example** for the colored Benchy, or **Color cubes example** in the menu beside **Open**
    for a smaller, faster first test. Loading an example keeps your current mode.
-3. Move, rotate, and scale the model in Arrange. Turn on **Paint** in the main
+3. Move, rotate, and scale the model in Arrange. The number fields of the chosen tool
+   appear below it, and **More** places the model in one step. Turn on **Paint** in the main
    toolbar when you want surface-selection and painting controls.
-4. Click **Back to build plate**, then **Keep paint** to retain your edits or
+4. Click **Arrange**, then **Keep paint** to retain your edits or
    **Discard changes** to restore the colors from this Paint visit. **Cancel** stays in Paint.
    Both views keep the same model, colors,
    and placement; exporting is available in either mode.
 
-The packaged source examples remain unchanged. Use **Open…** for your own 3MF,
+The packaged source examples remain unchanged. Use **Open** for your own 3MF,
 GLB, or supported mesh file, or to reopen a saved `.llpaint` project.
 
 In **Arrange**, open a GLB/GLTF and click **Import**. Automatic import reads
@@ -67,7 +68,7 @@ Right-click drag rotates the model; scroll zooms. For precise selection:
 
 1. Turn on **Paint** in the main toolbar. Choose **Surface select** and click a
    face to select a connected surface.
-   Use **Settings…** to adjust which neighboring faces count as that surface.
+   Use **Edge angle** and **Surface span** to adjust which neighboring faces count as that surface.
 2. Choose a paint color, then click **Apply paint**. Selection alone does not
    change the paint.
 3. Use **Area select** for a smaller local region, **Color region select** to
@@ -87,7 +88,7 @@ depend on the loaded filaments, layer height, geometry, and viewing direction.
 
 ## Save your editable work
 
-Use **Save paint…** to save a `.llpaint` project. It retains the editable geometry,
+Use **Save** to save a `.llpaint` project. It retains the editable geometry,
 colors, and project settings. This is the file to reopen when you want to edit
 paint later.
 

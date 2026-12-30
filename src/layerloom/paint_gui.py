@@ -48,21 +48,6 @@ def _text_on(rgb) -> str:
     return "#111" if brightness > 0.179 else "#fff"
 
 
-class ToolSettingsMenu(QtWidgets.QMenu):
-    """Dismiss outside clicks without replaying them onto the model."""
-
-    def mousePressEvent(self, event):
-        if not self.rect().contains(event.pos()):
-            # QMenu's default outside-press handling can reset NoMouseReplay
-            # before closing. Accept the dismissal here so the native viewport
-            # never receives a queued copy of this press after the popup hides.
-            self.setAttribute(QtCore.Qt.WA_NoMouseReplay, True)
-            self.close()
-            event.accept()
-            return
-        super().mousePressEvent(event)
-
-
 class PaintInteractor(OwnScreenPixels, QtInteractor):
     """Consume painting gestures while retaining right/middle camera gestures."""
 
@@ -74,14 +59,12 @@ class PaintInteractor(OwnScreenPixels, QtInteractor):
         self._painting = False
         self._selecting = False
         self._orbit_last = None
-        self._dismissed_settings_press = False
 
     def finish_gesture(self):
         """Commit delivered paint when focus/mode changes interrupt a drag."""
         self._painting = False
         self._selecting = False
         self._orbit_last = None
-        self._dismissed_settings_press = False
         owner = getattr(self, "owner", None)
         if owner is not None:
             owner.end_stroke()
@@ -95,14 +78,6 @@ class PaintInteractor(OwnScreenPixels, QtInteractor):
         super().hideEvent(event)
 
     def mousePressEvent(self, event):
-        if self._dismissed_settings_press:
-            event.accept()
-            return
-        if self.owner.tool_settings_menu.isVisible():
-            self.owner.tool_settings_menu.close()
-            self._dismissed_settings_press = True
-            event.accept()
-            return
         if (event.button() == QtCore.Qt.RightButton or
                 (event.button() == QtCore.Qt.LeftButton and event.modifiers() & QtCore.Qt.AltModifier)):
             self._orbit_last = event.pos()
@@ -124,9 +99,6 @@ class PaintInteractor(OwnScreenPixels, QtInteractor):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
-        if self._dismissed_settings_press:
-            event.accept()
-            return
         if self._orbit_last is not None:
             self._orbit_to(event.pos())
             event.accept()
@@ -156,10 +128,6 @@ class PaintInteractor(OwnScreenPixels, QtInteractor):
         self.render()
 
     def mouseReleaseEvent(self, event):
-        if self._dismissed_settings_press:
-            self._dismissed_settings_press = False
-            event.accept()
-            return
         if event.button() in (QtCore.Qt.LeftButton, QtCore.Qt.RightButton) and self._orbit_last is not None:
             self._orbit_to(event.pos())
             self._orbit_last = None
@@ -266,6 +234,7 @@ class PaintWindow(QtWidgets.QMainWindow):
         self.project_path = None
         self.dirty = False
         self.save_count = 0
+        self.size_in_host = False  # The main window shows the size of the model in its status line.
         self.tool = "Navigate"
         self.paint_rgba = np.array([0, 190, 220, 255], dtype=np.uint8)
         self._polys = {}
@@ -340,16 +309,11 @@ class PaintWindow(QtWidgets.QMainWindow):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(9)
         self.controls_scroll.setWidget(self.controls_panel)
-        title = QtWidgets.QLabel("Paint")
-        title.setStyleSheet("font-size: 18px; font-weight: 600;")
-        layout.addWidget(title)
         self.model_label = QtWidgets.QLabel("Open a model to begin.")
         self.model_label.setWordWrap(True)
         self.model_label.setStyleSheet("font-size: 12px;")
         layout.addWidget(self.model_label)
 
-        layout.addWidget(QtWidgets.QLabel("Tool"))
-        tool_row = QtWidgets.QHBoxLayout()
         self.tool_combo = QtWidgets.QComboBox()
         self.tool_combo.setObjectName("paintTool")
         self.tool_combo.setAccessibleName("Paint tool")
@@ -358,20 +322,12 @@ class PaintWindow(QtWidgets.QMainWindow):
         self.tool_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.tool_combo.setMinimumContentsLength(14)
         self.tool_combo.currentTextChanged.connect(self._set_tool)
-        tool_row.addWidget(self.tool_combo, 1)
-        self.tool_settings_button = QtWidgets.QToolButton()
-        self.tool_settings_button.setObjectName("paintToolSettings")
-        self.tool_settings_button.setText("Settings…")
-        self.tool_settings_button.setToolTip("Adjust the selected tool")
-        self.tool_settings_button.setAccessibleName("Paint tool settings")
-        self.tool_settings_button.clicked.connect(self._show_tool_settings)
-        tool_row.addWidget(self.tool_settings_button)
-        layout.addLayout(tool_row)
-        self.settings_summary = QtWidgets.QLabel()
-        self.settings_summary.setWordWrap(True)
-        self.settings_summary.setStyleSheet("font-size: 12px;")
-        layout.addWidget(self.settings_summary)
-        self._build_tool_settings()
+        layout.addWidget(self.tool_combo)
+        self.tool_hint = QtWidgets.QLabel()
+        self.tool_hint.setWordWrap(True)
+        self.tool_hint.setObjectName("muted")
+        layout.addWidget(self.tool_hint)
+        self._build_tool_settings(layout)
 
         layout.addWidget(QtWidgets.QLabel("Paint color"))
         self.color_button = QtWidgets.QPushButton()
@@ -392,9 +348,14 @@ class PaintWindow(QtWidgets.QMainWindow):
         quick.addStretch()
         layout.addLayout(quick)
 
-        self.selection_label = QtWidgets.QLabel("No faces selected")
+        # Only while something is selected.
+        self.selection_section = QtWidgets.QWidget()
+        selection_layout = QtWidgets.QVBoxLayout(self.selection_section)
+        selection_layout.setContentsMargins(0, 0, 0, 0)
+        self.selection_label = QtWidgets.QLabel()
         self.selection_label.setWordWrap(True)
-        layout.addWidget(self.selection_label)
+        self.selection_label.setToolTip("Yellow marks the selection. It is not paint.")
+        selection_layout.addWidget(self.selection_label)
         selection_row = QtWidgets.QHBoxLayout()
         self.apply_selection_button = QtWidgets.QPushButton("Apply paint")
         self.apply_selection_button.setObjectName("applySelectedPaint")
@@ -406,24 +367,15 @@ class PaintWindow(QtWidgets.QMainWindow):
         self.clear_selection_button.clicked.connect(self.clear_selection)
         selection_row.addWidget(self.apply_selection_button, 1)
         selection_row.addWidget(self.clear_selection_button)
-        layout.addLayout(selection_row)
-        self.tool_hint = QtWidgets.QLabel()
-        self.tool_hint.setWordWrap(True)
-        self.tool_hint.setStyleSheet("font-size: 12px;")
-        layout.addWidget(self.tool_hint)
-        paint_help = QtWidgets.QLabel(
-            "Yellow highlights are selections, not paint. Weave converts applied colors "
-            "into filament layers, using the nearest surface color through the interior.")
-        paint_help.setObjectName("paintWeaveHelp")
-        paint_help.setWordWrap(True)
-        layout.addWidget(paint_help)
-        self.camera_hint = camera_hint = QtWidgets.QLabel()
-        camera_hint.setWordWrap(True)
-        camera_hint.setStyleSheet("font-size: 12px;")
+        selection_layout.addLayout(selection_row)
+        layout.addWidget(self.selection_section)
+        self.selection_section.hide()
 
         self.mapping_toggle = QtWidgets.QToolButton()
         self.mapping_toggle.setObjectName("paintMappingToggle")
         self.mapping_toggle.setText("Color mapping")
+        self.mapping_toggle.setToolTip(
+            "<p>Weave turns the paint into filament layers. Inside, the model gets the color of the nearest surface.</p>")
         self.mapping_toggle.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
         self.mapping_toggle.setArrowType(QtCore.Qt.RightArrow)
         self.mapping_toggle.setCheckable(True)
@@ -470,19 +422,21 @@ class PaintWindow(QtWidgets.QMainWindow):
         self.mapping_table.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
         self.mapping_table.setMinimumHeight(140)
         self.mapping_table.setMaximumHeight(190)
+        self.mapping_table.setToolTip("Click a row to paint with its color.")
         self.mapping_table.cellClicked.connect(self._mapping_color_clicked)
         mapping_layout.addWidget(self.mapping_table)
         layout.addWidget(self.mapping_section)
         self.mapping_section.hide()
         layout.addStretch(1)
-        layout.addWidget(camera_hint)
 
-        split.addWidget(self.controls_scroll)
+        # The same sides and the same background as in Arrange.
         self.plotter = PaintInteractor(self, split)
         self.plotter.setObjectName("paintViewport")
         split.addWidget(self.plotter)
-        split.setSizes([350, 950])
-        self.plotter.set_background("#222831")
+        split.addWidget(self.controls_scroll)
+        split.setStretchFactor(0, 1)
+        split.setSizes([950, 350])
+        self.plotter.set_background("#f6f6f7")
         self.plotter.show_axes()
         self.progress = QtWidgets.QProgressBar()
         self.progress.setMaximumWidth(240)
@@ -500,17 +454,8 @@ class PaintWindow(QtWidgets.QMainWindow):
         self._set_tool(self.tool_combo.currentText())
         self._update_actions()
 
-    def _build_tool_settings(self):
-        self.tool_settings_menu = ToolSettingsMenu(self)
-        self.tool_settings_menu.setObjectName("paintToolSettingsPopover")
-        self.tool_settings_menu.setAttribute(QtCore.Qt.WA_NoMouseReplay, True)
-        content = QtWidgets.QWidget()
-        content.setMinimumWidth(275)
-        layout = QtWidgets.QVBoxLayout(content)
-        layout.setContentsMargins(12, 10, 12, 10)
-        self.settings_title = QtWidgets.QLabel("Tool settings")
-        self.settings_title.setStyleSheet("font-weight: 600;")
-        layout.addWidget(self.settings_title)
+    def _build_tool_settings(self, layout):
+        """The settings of the chosen tool, directly below it."""
         self._radius_settings = QtWidgets.QWidget()
         radius_form = QtWidgets.QFormLayout(self._radius_settings)
         radius_form.setContentsMargins(0, 0, 0, 0)
@@ -521,7 +466,6 @@ class PaintWindow(QtWidgets.QMainWindow):
         self.radius_spin.setDecimals(3)
         self.radius_spin.setValue(2.0)
         self.radius_spin.setSuffix(" mm")
-        self.radius_spin.valueChanged.connect(self._update_tool_settings)
         radius_form.addRow("Radius", self.radius_spin)
         layout.addWidget(self._radius_settings)
         self._surface_settings = QtWidgets.QWidget()
@@ -534,7 +478,6 @@ class PaintWindow(QtWidgets.QMainWindow):
         self.edge_angle_spin.setValue(35)
         self.edge_angle_spin.setSuffix("°")
         self.edge_angle_spin.setToolTip("Stop at a crease greater than this angle. Select the surface again after changing it.")
-        self.edge_angle_spin.valueChanged.connect(self._update_tool_settings)
         surface_form.addRow("Edge angle", self.edge_angle_spin)
         self.seed_angle_spin = QtWidgets.QDoubleSpinBox()
         self.seed_angle_spin.setObjectName("surfaceNormalSpan")
@@ -542,35 +485,11 @@ class PaintWindow(QtWidgets.QMainWindow):
         self.seed_angle_spin.setRange(0, 89)
         self.seed_angle_spin.setValue(60)
         self.seed_angle_spin.setSuffix("°")
-        self.seed_angle_spin.setToolTip("Limit how far selection follows a curved surface away from the picked face.")
-        self.seed_angle_spin.valueChanged.connect(self._update_tool_settings)
+        self.seed_angle_spin.setToolTip("Limit how far selection follows a curved surface away from the picked face. Select the surface again after changing it.")
         surface_form.addRow("Surface span", self.seed_angle_spin)
         layout.addWidget(self._surface_settings)
-        note = QtWidgets.QLabel("Select again to use changed settings. Esc closes this panel.")
-        note.setWordWrap(True)
-        note.setMaximumWidth(280)
-        layout.addWidget(note)
-        action = QtWidgets.QWidgetAction(self.tool_settings_menu)
-        action.setDefaultWidget(content)
-        self.tool_settings_menu.addAction(action)
-        self.tool_settings_menu.aboutToHide.connect(self._tool_settings_hidden)
 
-    def _tool_settings_hidden(self):
-        self.tool_settings_button.setFocus(QtCore.Qt.PopupFocusReason)
-
-    def _show_tool_settings(self):
-        if not self.tool_settings_button.isEnabled():
-            return
-        self._update_tool_settings()
-        self.tool_settings_menu.popup(self.tool_settings_button.mapToGlobal(
-            QtCore.QPoint(0, self.tool_settings_button.height())))
-        spin = self.edge_angle_spin if self.tool == "Surface select" else self.radius_spin
-        spin.setFocus(QtCore.Qt.PopupFocusReason)
-
-    def _update_tool_settings(self, *_args):
-        # Signals can fire while the controls themselves are being constructed.
-        if not hasattr(self, "seed_angle_spin"):
-            return
+    def _update_tool_settings(self):
         radius = self.tool in {"Brush", "Erase", "Area select"}
         surface = self.tool == "Surface select"
         self._radius_settings.setVisible(radius)
@@ -578,17 +497,6 @@ class PaintWindow(QtWidgets.QMainWindow):
         self.radius_spin.setEnabled(radius)
         self.edge_angle_spin.setEnabled(surface)
         self.seed_angle_spin.setEnabled(surface)
-        self.tool_settings_button.setEnabled(radius or surface)
-        self.settings_title.setText(f"{self.tool} settings")
-        if surface:
-            text = f"Edges {self.edge_angle_spin.value():g}° · span {self.seed_angle_spin.value():g}°"
-        elif radius:
-            text = f"Radius {self.radius_spin.value():g} mm"
-        else:
-            text = ""
-            self.tool_settings_menu.close()
-        self.settings_summary.setText(text)
-        self.settings_summary.setVisible(bool(text))
 
     def _set_mapping_expanded(self, expanded):
         self.mapping_section.setVisible(expanded)
@@ -615,7 +523,6 @@ class PaintWindow(QtWidgets.QMainWindow):
                 else "Left-click restores original paint" if tool == "Erase"
                 else "Left-click / drag applies paint")
         navigation = f"Right-click drag to rotate · {left} · Scroll to zoom"
-        self.camera_hint.setText(navigation)
         self.statusBar().showMessage(navigation)
 
     def set_paint_color(self, hx):
@@ -840,10 +747,8 @@ class PaintWindow(QtWidgets.QMainWindow):
                 - np.min([m.vertices.min(axis=0) for m in document.meshes], axis=0))
         face_count = sum(len(m.faces) for m in document.meshes)
         self.model_label.setText(
-            f"{Path(document.source_path).name if document.source_path else 'Paint project'}\n"
-            f"{len(document.meshes)} part(s) · {face_count:,} faces\n"
-            f"{size[0]:.1f} × {size[1]:.1f} × {size[2]:.1f} mm"
-        )
+            f"{len(document.meshes)} {'part' if len(document.meshes) == 1 else 'parts'} · {face_count:,} faces"
+            + ("" if self.size_in_host else f"\n{size[0]:.1f} × {size[1]:.1f} × {size[2]:.1f} mm"))
         return size
 
     def refresh_geometry(self, *, mark_dirty=True, reset_camera=False):
@@ -1035,7 +940,8 @@ class PaintWindow(QtWidgets.QMainWindow):
 
     def _update_selection_controls(self):
         count = sum(int(mask.sum()) for mask in self._selection.values())
-        self.selection_label.setText(f"{count:,} faces selected" if count else "No faces selected")
+        self.selection_label.setText(f"{count:,} faces selected" if count else "")
+        self.selection_section.setVisible(bool(count))
         self.apply_selection_button.setEnabled(bool(count))
         self.clear_selection_button.setEnabled(bool(count))
 
@@ -1220,7 +1126,7 @@ class PaintWindow(QtWidgets.QMainWindow):
         recipes = len({entry["token"] for entry in self._mapping.values()})
         if source_mode:
             self.mapping_label.setText(f"{len(items):,} paint colors → {len(items):,} filament slots. "
-                                      "Each color becomes separate material geometry. Click a row to reuse it.")
+                                      "Each color becomes separate material geometry.")
             return
         filaments = sorted({token for entry in self._mapping.values() for token in entry["token"]})
         mode = "woven recipes" if self._mapping_mode == "woven" else "physical filaments"
@@ -1228,7 +1134,6 @@ class PaintWindow(QtWidgets.QMainWindow):
             f"{len(items):,} paint colors → {recipes:,} {mode}. "
             + f"Requires {len(filaments)} physical filaments: {', '.join(t.upper() for t in filaments)}. "
             + ("Showing first 1,000 colors. " if len(items) > 1000 else "")
-            + "Click a row to reuse its paint color."
         )
 
     def _preferred_recipe_overrides(self, *, mode=None, palette_name=None):
@@ -1327,6 +1232,13 @@ class PaintWindow(QtWidgets.QMainWindow):
             return str(source.with_suffix(suffix))
         return str(source.with_suffix("")) + suffix
 
+    def export_layer_height(self):
+        """The height that Weave suggests: the last one chosen for this model, also after reopening its project."""
+        height = self.document.metadata.get("paint_export_layer_height_mm", 0.2)
+        if isinstance(height, bool) or not isinstance(height, (int, float)) or not 0.04 <= height <= 2.0:
+            return 0.2
+        return height
+
     def export_dialog(self):
         if self.document is None or self._export_thread is not None or self._loading:
             return
@@ -1344,13 +1256,7 @@ class PaintWindow(QtWidgets.QMainWindow):
         layer.setDecimals(3)
         layer.setRange(0.04, 2.0)
         layer.setSingleStep(0.04)
-        # Tutorial defaults belong to the document, so reopening its editable
-        # project retains the correct height without affecting another model.
-        preferred_height = self.document.metadata.get("paint_export_layer_height_mm", 0.2)
-        if (isinstance(preferred_height, bool) or not isinstance(preferred_height, (int, float))
-                or not 0.04 <= preferred_height <= 2.0):
-            preferred_height = 0.2
-        layer.setValue(preferred_height)
+        layer.setValue(self.export_layer_height())
         layer.setSuffix(" mm")
         pitch = QtWidgets.QDoubleSpinBox()
         pitch.setObjectName("geometryExportPitch")
@@ -1461,6 +1367,7 @@ class PaintWindow(QtWidgets.QMainWindow):
         update_estimate()
         if dialog.exec_() != QtWidgets.QDialog.Accepted:
             return
+        self.document.metadata["paint_export_layer_height_mm"] = layer.value()
         self.mapping_mode_combo.setCurrentIndex(self.mapping_mode_combo.findData(mode.currentData()))
         if not self._mapping and not self.assign_colors():
             return
@@ -1642,16 +1549,13 @@ class PaintPanel(QtWidgets.QWidget):
         self.editor.menuBar().setNativeMenuBar(False)
         self.editor.menuBar().hide()
         if compact:
+            self.editor.size_in_host = True
             self.editor.project_toolbar.hide()
             self.editor.statusBar().hide()
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.editor)
         self.editor.tool_combo.setCurrentText("Surface select")
-
-    def hideEvent(self, event):
-        self.editor.tool_settings_menu.close()
-        super().hideEvent(event)
 
     @property
     def document(self):

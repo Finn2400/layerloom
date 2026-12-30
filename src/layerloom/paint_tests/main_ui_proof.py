@@ -65,7 +65,7 @@ def main():
     cube_project = output / "cube_surface_painted.llpaint"
     save_via_ui(editor, cube_project)
     saved = editor.document.copy()
-    click_action(editor, main_window._paint_action)
+    click_action(editor, main_window._arrange_action)
     click_action(editor, main_window._paint_action)
     assert_roundtrip(saved, editor.document)
     assert main_window.open_paint_path(str(cube_project))
@@ -112,13 +112,7 @@ def main():
         editor.plotter.reset_camera_clipping_range()
         editor.plotter.render()
     baby_image = screenshot(editor, output / "baby_repaired_main_ui.png", host=main_window)
-    QtTest.QTest.mouseClick(editor.tool_settings_button, QtCore.Qt.LeftButton)
-    app.processEvents()
-    assert editor.tool_settings_menu.isVisible()
     settings_image = screenshot(editor, output / "baby_surface_settings.png", host=main_window)
-    QtTest.QTest.keyClick(editor.tool_settings_menu, QtCore.Qt.Key_Escape)
-    app.processEvents()
-    assert not editor.tool_settings_menu.isVisible()
     report = {
         "default_paint_workspace": True, "embedded_editor": not editor.isWindow(),
         "cube": {"selected_top_face_triangles": int(len(top)), "selection_did_not_change_paint": True,

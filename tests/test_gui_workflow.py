@@ -101,14 +101,9 @@ def _run_workflow(artifact_dir):
         print(f"GUI step passed: {name}", flush=True)
         save_report()
 
-    def toolbar_action(window, text):
-        toolbar = window.findChildren(QtWidgets.QToolBar)[0]
-        actions = [a for a in toolbar.actions() if a.text() == text]
-        assert len(actions) == 1, (text, [a.text() for a in actions])
-        return actions[0]
-
-    def action(window, text):
-        toolbar_action(window, text).trigger()
+    def action(chosen):
+        assert chosen.isVisible() and chosen.isEnabled(), f"Unavailable action: {chosen.text()}"
+        chosen.trigger()
         pump()
 
     def click(widget):
@@ -160,10 +155,8 @@ def _run_workflow(artifact_dir):
     def assert_selected_part_marker(window):
         selected_oid = window._current_selected_oid()
         assert selected_oid is not None
-        number = window._part_numbers_by_oid[selected_oid]
         actor_name = window.oid_to_name[selected_oid]
-        assert window.selected_reference_label.text() == f"Part #{number}"
-        assert window.selected_name_label.text() == window.oid_to_display_name[selected_oid]
+        assert window.parts_table.currentItem().text(0) == window.oid_to_display_name[selected_oid]
         assert window.viewer._selected_part_names == {actor_name}
         annotations = window.viewer._part_annotation_actors
         assert "__v65_selected_part_number__" in annotations
@@ -225,7 +218,7 @@ def _run_workflow(artifact_dir):
             assert window.parts_table.topLevelItemCount() == 0
             step("production launcher creates visible empty window")
 
-            action(window, "Load Example")
+            action(window._load_example_action)
             assert window.parts_table.topLevelItemCount() == 8
             assert len(window.viewer.actors_by_name) == 8
             report["loaded_parts"] = 8
@@ -266,7 +259,7 @@ def _run_workflow(artifact_dir):
             click(swatch)
             token, color = swatch.entry["token"], swatch.entry["hex"]
             assert item.text(2) == token and item.text(1).lower() == color.lower()
-            assert token in window.selected_token_label.text()
+            assert [s.entry["token"] for s in window._palette_swatches if s.current] == [token]
             assert all(window.assignments[k] == v for k, v in old_assignments.items() if k != oid)
             # Selection flash restores after 250 ms; check the settled actor color.
             QtTest.QTest.qWait(300)
@@ -301,7 +294,7 @@ def _run_workflow(artifact_dir):
                     assert window.parts_table.currentItem() is another_item
                     assert window._flash_timers
                 old_annotations = list(window.viewer._part_annotation_actors.values())
-                action(window, "Refresh 3D")
+                action(window._refresh_action)
                 assert not window._flash_timers
                 QtTest.QTest.qWait(300)
                 assert window.assignments == preview_assignments
@@ -324,8 +317,8 @@ def _run_workflow(artifact_dir):
                 click(button)
                 assert window.viewer_tool_mode == mode
                 assert button.isChecked()
-                hint = window.tool_hint_label
-                assert hint.height() >= hint.heightForWidth(hint.width())
+                assert window.position_fields.isVisible() == (mode == "move")
+                assert window.rotation_fields.isVisible() == (mode == "gizmo")
             for button, mode in ((window.move_tool_btn, "move"),
                                  (window.rotate_tool_btn, "gizmo"),
                                  (window.cancel_tool_btn, "normal")):
@@ -334,12 +327,14 @@ def _run_workflow(artifact_dir):
                 assert window.viewer_tool_mode == mode
                 assert sum(b.isChecked() for b in window._tool_mode_button_group.buttons()) == 1
             enter_number(window.layer_height_spin, 0.20)
+            click(window.scale_tool_btn)
             enter_number(window.scale_spin, 1.25)
+            click(window.rotate_tool_btn)
             enter_number(window.rot_x_spin, 23.0)
             enter_number(window.rot_z_spin, 37.0)
-            click(window.center_plate_btn)
+            action(window.center_plate_action)
             assert_preview_matches_plan(window)
-            action(window, "Refresh 3D")
+            action(window._refresh_action)
             click(window.move_tool_btn)
             window._set_camera_view("top")
             camera = window.viewer.plotter.camera
@@ -362,16 +357,18 @@ def _run_workflow(artifact_dir):
             assert_selected_part_marker(window)
             screenshot(window, "benchy-mixed-transforms")
             step("numeric movement and rotation remain distinct and match export after a baked preview")
+            click(window.rotate_tool_btn)
             enter_number(window.rot_x_spin, 0.0)
             enter_number(window.rot_z_spin, 90.0)
-            click(window.center_plate_btn)
+            click(window.cancel_tool_btn)
+            action(window.center_plate_action)
             assert_preview_matches_plan(window)
             screenshot(window, "benchy-transformed")
             step("tool modes, layer height, rotation, scaling, and center controls work")
 
             save_path = artifact_dir / "Benchý transformed and labeled.3mf"
             with patch.object(gui._V58.file_dialogs, "get_save_file_name", return_value=(str(save_path), "3MF")):
-                action(window, "Save Labeled 3MF")
+                action(window._save_action)
             assert save_path.is_file()
             assert save_path.name in window.windowTitle()
             saved_parts = read_parts([str(save_path)])
@@ -397,7 +394,7 @@ def _run_workflow(artifact_dir):
             step("saved Unicode-path 3MF retains all geometry, intended transform, and color recipe")
 
             with patch.object(gui._V58.file_dialogs, "get_open_file_name", return_value=(str(save_path), "3MF")):
-                action(window, "Open 3MF")
+                action(window._open_action)
             assert window.parts_table.topLevelItemCount() == 8
             assert window.assignments[oid]["token"] == token
             assert save_path.name in window.windowTitle()
@@ -410,18 +407,18 @@ def _run_workflow(artifact_dir):
             old_file = window.base_file
             old_assignments = copy.deepcopy(window.assignments)
             with patch.object(gui._V58.file_dialogs, "get_open_file_name", return_value=("", "")):
-                action(window, "Open 3MF")
+                action(window._open_action)
             with patch.object(gui._V58.file_dialogs, "get_save_file_name", return_value=("", "")):
-                action(window, "Save Labeled 3MF")
+                action(window._save_action)
             with patch.object(gui._V58.file_dialogs, "get_existing_directory", return_value=""):
-                action(window, "Weave")
+                action(window._weave_action)
             assert window.base_file == old_file and window.assignments == old_assignments
             step("cancel open, save, and weave dialogs preserves loaded model")
 
             cubes = find_example_file("tutorial_cmy_cubes.3mf")
             assert cubes is not None
             with patch.object(gui._V58.file_dialogs, "get_open_file_name", return_value=(str(cubes), "3MF")):
-                action(window, "Open 3MF")
+                action(window._open_action)
             cube_parts = read_parts([window.base_file])
             assert [window.parts_table.topLevelItem(index).text(0) for index in range(4)] == [
                 "solid_cyan", "solid_yellow", "woven_green_1to1", "woven_purple_1to1",
@@ -439,7 +436,7 @@ def _run_workflow(artifact_dir):
                 try:
                     # Check while the actual action is in progress, before pump()
                     # could disguise a blocked event loop by delivering a timer.
-                    weave = toolbar_action(window, "Weave")
+                    weave = window._weave_action
                     weave.trigger()
                     # This notification expires after five seconds. Capture it
                     # before another event-loop turn or slow output validation.
@@ -481,7 +478,7 @@ def _run_workflow(artifact_dir):
             invalid_path = artifact_dir / "invalid model.3mf"
             invalid_path.write_text("This is not a 3MF archive.\n", encoding="utf-8")
             with patch.object(gui._V58.file_dialogs, "get_open_file_name", return_value=(str(invalid_path), "3MF")):
-                action(window, "Open 3MF")
+                action(window._open_action)
             assert errors, "Invalid model should produce a user-facing error"
             report["invalid_input_error"] = errors.pop()
             assert window.base_file == old_file, "Invalid open replaced the last usable model"

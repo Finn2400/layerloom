@@ -182,6 +182,7 @@ class SharedPaintWorkspace:
                 item.setText(2, host.assignments.get(oid, {}).get("token", ""))
         selected = host._current_selected_oid() or host._last_picked_oid
         host._update_selected_part_summary(selected)
+        host._refresh_model_info()
         self._render_if_visible()
 
     def refresh_geometry(self):

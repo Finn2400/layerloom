@@ -20,9 +20,9 @@ Check **Apple menu → About This Mac** if unsure. You only need the matching DM
 4. Click **Show in Finder**. [Follow the slicer walkthrough](https://github.com/Finn2400/layerloom/blob/v0.6.4a8/docs/tutorial.md#open-the-3mf-in-a-slicer) before printing.
 
 No printer is needed to try the example. Turn on **Paint** to edit surfaces;
-**Save paint…** keeps an editable project. The original build plate and Arrange
-mode remain the default. The welcome example is Benchy; the Help menu also offers small CMY cubes.
-Use **Back to build plate** to leave Paint, then keep or discard your changes.
+**Save** keeps an editable project. The original build plate and Arrange
+mode remain the default. The welcome example is Benchy; the menu beside **Open** also offers small color cubes.
+Use **Arrange** to leave Paint, then keep or discard your changes.
 
 Colored GLB files opened in **Arrange** become separately assignable color
 regions; Paint remains optional. Advanced import settings let you adjust scale,

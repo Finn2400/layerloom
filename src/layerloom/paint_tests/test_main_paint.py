@@ -91,10 +91,10 @@ def click_main_action(window, action):
 
 def set_paint_mode(window, enabled):
     if window._paint_active() != enabled:
-        click_main_action(window, window._paint_action)
+        click_main_action(window, window._paint_action if enabled else window._arrange_action)
     assert window._paint_active() == enabled
     assert window._paint_action.isChecked() == enabled
-    assert window._paint_action.text() == ("Back to build plate" if enabled else "Paint")
+    assert window._arrange_action.isChecked() != enabled
 
 
 @pytest.mark.parametrize("edges", [False, True])
@@ -252,21 +252,20 @@ def test_main_actions_route_to_paint_and_switches_retain_edits(main_window, monk
     monkeypatch.setattr(editor, "save_dialog", lambda: calls.append("save"))
     monkeypatch.setattr(editor, "export_dialog", lambda: calls.append("export"))
     monkeypatch.setattr(editor, "open_dialog", lambda: calls.append("open"))
-    toolbar_actions = dict((original, action) for action, original in main_window._workspace_action_labels
-                           if action in main_window._main_toolbar.actions())
-    click_main_action(main_window, toolbar_actions["Save Labeled 3MF"])
-    click_main_action(main_window, toolbar_actions["Weave"])
-    click_main_action(main_window, toolbar_actions["Open 3MF"])
+    save, weave, open_model = main_window._save_action, main_window._weave_action, main_window._open_action
+    click_main_action(main_window, save)
+    click_main_action(main_window, weave)
+    click_main_action(main_window, open_model)
     assert calls == ["save", "export", "open"]
     set_paint_mode(main_window, False)
     assert all(bar.isVisible() for bar in main_window._arrange_toolbars)
-    assert toolbar_actions["Weave"].text() == "Weave"
-    button = main_window._main_toolbar.widgetForAction(toolbar_actions["Weave"])
+    assert weave.text() == "Weave"
+    button = main_window._main_toolbar.widgetForAction(weave)
     assert button.objectName() == "primaryWeaveButton"
     assert "#e89b2f" in button.styleSheet()
     assert all(not action.shortcut().isEmpty() for action in main_window._paint_history_actions)
-    click_main_action(main_window, toolbar_actions["Save Labeled 3MF"])
-    click_main_action(main_window, toolbar_actions["Weave"])
+    click_main_action(main_window, save)
+    click_main_action(main_window, weave)
     assert calls == ["save", "export", "open", "save", "export"]
     set_paint_mode(main_window, True)
     np.testing.assert_array_equal(editor.document.meshes[0].face_rgba, painted)
@@ -459,11 +458,11 @@ def test_arrange_save_scrubs_paint_even_when_input_has_normalized_marker(main_wi
     assert source.read_bytes() == original
 
 
-def test_host_export_state_progress_status_and_tool_popup_follow_mode(main_window):
+def test_host_export_state_progress_and_status_follow_mode(main_window):
     set_paint_mode(main_window, True)
     editor = main_window.paint_panel.editor
     editor.set_document(example_document("cube", 8))
-    export_actions = [action for action, original in main_window._workspace_action_labels if original == "Weave"]
+    export_actions = [main_window._weave_action, main_window._weave_menu_action]
     assert export_actions and all(action.isEnabled() for action in export_actions)
     editor.export_action.setEnabled(False)
     assert all(not action.isEnabled() for action in export_actions)
@@ -474,14 +473,7 @@ def test_host_export_state_progress_status_and_tool_popup_follow_mode(main_windo
         control.show()
         assert control.parentWidget() is main_window.status_bar
         assert control.isVisible()
-    menu = editor.tool_settings_menu
-    menu.popup(editor.plotter.mapToGlobal(QtCore.QPoint(20, 20)))
-    QtWidgets.QApplication.processEvents()
-    assert menu.isVisible()
-    # A programmatic switch can occur while a popup owns mouse input.
-    main_window._set_paint_mode(False)
-    QtWidgets.QApplication.processEvents()
-    assert not menu.isVisible()
+    set_paint_mode(main_window, False)
     assert all(control.isVisible() for control in export_controls), (
         "Export progress and cancellation must remain visible across modes"
     )
@@ -548,7 +540,7 @@ def test_paint_loaded_model_placement_save_and_reopen_share_exact_geometry(main_
     set_paint_mode(main_window, False)
     main_window.scale_spin.setValue(1.75)
     main_window.rot_z_spin.setValue(30.0)
-    QtTest.QTest.mouseClick(main_window.center_plate_btn, QtCore.Qt.LeftButton)
+    main_window.center_plate_action.trigger()
     main_window._apply_move_delta([12.0, -9.0])
     placed = document.meshes[0].vertices.copy()
     assert not np.allclose(placed, baseline)
@@ -720,9 +712,9 @@ def test_clicking_a_part_selects_it_and_dragging_does_not(main_window):
         assert main_window.viewer_tool_mode == "normal"
         for point, name in ((small, "Small cube"), (large, "Painted cube")):
             press_and_release(main_window, point, point)
-            assert main_window.selected_name_label.text() == name
+            assert main_window.parts_table.currentItem().text(0) == name
     press_and_release(main_window, small, large)
-    assert main_window.selected_name_label.text() == "Painted cube"
+    assert main_window.parts_table.currentItem().text(0) == "Painted cube"
 
 
 def test_place_rests_the_whole_model_on_the_clicked_face(main_window):
@@ -748,12 +740,11 @@ def test_part_numbers_and_selection_mark_follow_the_shared_model(main_window):
     editor, viewer, table = main_window.paint_panel.editor, main_window.viewer, main_window.parts_table
     editor.set_document(two_cubes())
     set_paint_mode(main_window, False)
-    assert [table.headerItem().text(column) for column in range(4)] == ["Part", "Paint", "Pattern", "#"]
+    assert [table.headerItem().text(column) for column in range(4)] == ["Part", "Color", "Pattern", "#"]
     assert [table.topLevelItem(row).text(3) for row in range(2)] == ["1", "2"]
     assert viewer._part_actor_numbers == {main_window.oid_to_name[oid]: oid for oid in ("1", "2")}
     assert main_window.part_numbers_checkbox.isEnabled() and main_window.part_numbers_checkbox.isChecked()
     table.setCurrentItem(table.topLevelItem(1))
-    assert main_window.selected_reference_label.text() == "Part #2"
 
     def assert_mark_around_the_small_cube():
         vertices = editor.document.meshes[1].vertices
@@ -773,7 +764,6 @@ def test_part_numbers_and_selection_mark_follow_the_shared_model(main_window):
     # Another model starts with its own numbers and without a mark.
     editor.set_document(example_document("cube", 20))
     assert set(viewer._part_annotation_actors) == {"__v65_part_numbers__"}
-    assert main_window.selected_reference_label.text() == ""
 
 
 def test_visible_arrange_recipe_survives_undo_redo_and_geometry_export(main_window, main_module, monkeypatch, tmp_path):
@@ -872,7 +862,7 @@ def test_real_startup_keeps_paint_controls_readable(main_module, app, tmp_path,
         background = panel_image.pixelColor(3, 3)
         assert contrast(editor.model_label.palette().color(QtGui.QPalette.WindowText), background) >= 4.5
         assert background.lightness() < 80
-        settings = editor.tool_settings_button
+        settings = editor.mapping_toggle
         assert settings.isEnabled()
         for group in (QtGui.QPalette.Active, QtGui.QPalette.Inactive):
             palette = settings.palette()
@@ -1163,3 +1153,75 @@ def test_main_open_shows_background_progress_and_locks_both_views(main_window, m
     assert main_window._shared_paint_active()
     assert "Opened model.3mf" in main_window.status_bar.currentMessage()
     assert editor.progress.isHidden()
+
+
+def test_the_strip_shows_only_the_numbers_of_the_chosen_tool(main_window):
+    main_window.paint_panel.editor.set_document(two_cubes())
+    set_paint_mode(main_window, False)
+    fields = {main_window.move_tool_btn: main_window.position_fields, main_window.rotate_tool_btn: main_window.rotation_fields,
+              main_window.scale_tool_btn: main_window.scale_fields}
+    slim = main_window.viewer_top_overlay.height()
+    for tool in (*fields, main_window.place_tool_btn, main_window.cancel_tool_btn):
+        QtTest.QTest.mouseClick(tool, QtCore.Qt.LeftButton)
+        QtWidgets.QApplication.processEvents()
+        assert [row for row in fields.values() if row.isVisible()] == ([fields[tool]] if tool in fields else [])
+        assert (main_window.viewer_top_overlay.height() > slim) == (tool in fields)
+
+
+def test_scale_changes_the_size_and_leaves_clicks_on_parts_alone(main_window):
+    editor = main_window.paint_panel.editor
+    editor.set_document(two_cubes())
+    set_paint_mode(main_window, False)
+    main_window.viewer.set_camera_view("top")
+    before = np.ptp(np.concatenate([mesh.vertices for mesh in editor.document.meshes]), axis=0)
+    QtTest.QTest.mouseClick(main_window.scale_tool_btn, QtCore.Qt.LeftButton)
+    main_window.scale_spin.setValue(1.5)
+    after = np.concatenate([mesh.vertices for mesh in editor.document.meshes])
+    np.testing.assert_allclose(np.ptp(after, axis=0), before * 1.5, rtol=1e-5)
+    assert main_window.viewer_tool_mode == "scale" and main_window.scale_tool_btn.isChecked()
+    assert "{:.1f} × {:.1f} × {:.1f} mm".format(*(before * 1.5)) in main_window.model_info_label.text()
+    small = editor.document.meshes[1].vertices.mean(axis=0)
+    press_and_release(main_window, small, small)
+    assert main_window.parts_table.currentItem().text(0) == "Small cube"
+
+
+def test_the_status_line_says_what_will_be_printed(main_window, monkeypatch):
+    editor, info = main_window.paint_panel.editor, main_window.model_info_label
+    assert info.text() == ""
+    editor.set_document(two_cubes())
+    set_paint_mode(main_window, False)
+    assert "partly outside the plate" in info.text()
+    main_window.center_plate_action.trigger()
+    assert "fits the plate" in info.text() and "0.2 mm layers" in info.text() and "filaments" not in info.text()
+    for oid, token in (("1", "cy"), ("2", "m")):
+        main_window._select_part_by_oid(oid, flash=False)
+        next(s for s in main_window._palette_swatches if s.entry["token"] == token).click()
+        assert [s.entry["token"] for s in main_window._palette_swatches if s.current] == [token]
+    assert info.text().endswith("filaments C, M, Y")
+    main_window.scale_spin.setValue(100.0)
+    assert "too large for the plate" in info.text() and main_window.transform_info_label.isVisible()
+    main_window.scale_spin.setValue(1.0)
+    assert "fits the plate" in info.text() and not main_window.transform_info_label.isVisible()
+
+    def choose(dialog):
+        dialog.findChild(QtWidgets.QDoubleSpinBox, "geometryExportLayerHeight").setValue(0.12)
+        return QtWidgets.QDialog.Accepted
+
+    monkeypatch.setattr(QtWidgets.QDialog, "exec_", choose)
+    monkeypatch.setattr(file_dialogs, "get_save_file_name", lambda *_args, **_options: ("", ""))
+    main_window._on_weave()
+    assert "0.12 mm layers" in info.text()
+
+
+def test_the_parts_list_shows_colors_instead_of_codes(main_window):
+    main_window.paint_panel.editor.set_document(two_cubes())
+    main_window.paint_panel.editor.fill_mesh(1, [255, 0, 0, 255])
+    set_paint_mode(main_window, False)
+    table = main_window.parts_table
+    table.clearSelection()
+    QtWidgets.QApplication.processEvents()
+    item = table.topLevelItem(1)
+    assert item.text(1) == "#FF0000"
+    image = table.viewport().grab().toImage()
+    ratio, center = image.devicePixelRatio(), table.visualRect(table.indexFromItem(item, 1)).center()
+    assert image.pixelColor(round(center.x() * ratio), round(center.y() * ratio)).name() == "#ff0000"

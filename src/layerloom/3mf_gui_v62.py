@@ -95,43 +95,7 @@ class QtAssignColorsApp(_V61.QtAssignColorsApp):
 
     def _build_toolbar(self):
         super()._build_toolbar()
-        self._install_load_example_button()
         self._promote_weave_button()
-
-    def _install_load_example_button(self) -> None:
-        """Add the packaged CMY Benchy example and keep Weave visible."""
-        if getattr(self, "_load_example_action", None) is not None:
-            return
-        toolbars = self.findChildren(_V58.QtWidgets.QToolBar)
-        toolbar = toolbars[0] if toolbars else None
-        if toolbar is None:
-            return
-
-        action = _V58.QtWidgets.QAction("Load Example", self)
-        action.setToolTip("Open the packaged CMY cut-up Benchy tutorial model.")
-        action.triggered.connect(self._on_load_example)
-        self._load_example_action = action
-
-        actions = toolbar.actions()
-        # Keep both file-open actions together before examples and weaving.
-        open_action = next((act for act in actions if act.text().strip() == "Open GLB"), None)
-        if open_action is None:
-            open_action = next((act for act in actions if act.text().strip() == "Open 3MF"), None)
-        weave_action = next((act for act in actions if act.text().strip() == "Weave"), None)
-        if open_action is None:
-            toolbar.addAction(action)
-            before = None
-        else:
-            open_idx = actions.index(open_action)
-            before = actions[open_idx + 1] if open_idx + 1 < len(actions) else None
-            toolbar.insertAction(before, action)
-
-        if weave_action is not None:
-            toolbar.removeAction(weave_action)
-            if before is None:
-                toolbar.addAction(weave_action)
-            else:
-                toolbar.insertAction(before, weave_action)
 
     def _on_load_example(self) -> None:
         path = find_example_file(DEFAULT_GUI_EXAMPLE)
@@ -158,23 +122,11 @@ class QtAssignColorsApp(_V61.QtAssignColorsApp):
 
     def _promote_weave_button(self) -> None:
         """Make the final weaving action visually distinct from setup tools."""
-        btn = None
-        for toolbar in self.findChildren(_V58.QtWidgets.QToolBar):
-            weave_action = next(
-                (act for act in toolbar.actions() if act.text().strip().lower() == "weave"),
-                None,
-            )
-            if weave_action is not None:
-                btn = toolbar.widgetForAction(weave_action)
-                if btn is not None:
-                    break
-        if btn is not None:
-            btn.setObjectName("primaryWeaveButton")
-            btn.setToolTip(
-                "Generate the woven 3MF using the current placement, layer height, and assignments."
-            )
-            btn.setMinimumHeight(max(btn.minimumHeight(), 30))
-            btn.setStyleSheet(WEAVE_BUTTON_STYLE)
+        btn = self._main_toolbar.widgetForAction(self._weave_action)
+        btn.setObjectName("primaryWeaveButton")
+        btn.setToolTip("Create the printable 3MF from the current placement and colors.")
+        btn.setMinimumHeight(max(btn.minimumHeight(), 30))
+        btn.setStyleSheet(WEAVE_BUTTON_STYLE)
 
     def _install_v62_palette_controls(self) -> None:
         """Replace mixed legacy filters with consistent v62 add/require rows."""
@@ -240,13 +192,22 @@ class QtAssignColorsApp(_V61.QtAssignColorsApp):
             insert_at = palette_layout.count()
         palette_layout.insertLayout(insert_at, req_row)
         palette_layout.insertLayout(insert_at, add_row)
-        help_label = _V58.QtWidgets.QLabel(
-            "Select a part, then choose a color. Each recipe repeats its letters as printed layers: "
-            "C = cyan, M = magenta, Y = yellow. For example, cy alternates cyan and yellow."
-        )
-        help_label.setWordWrap(True)
-        help_label.setObjectName("muted")
-        palette_layout.insertWidget(insert_at, help_label)
+        self.palette_help_button = _V58.QtWidgets.QToolButton()
+        self.palette_help_button.setText("?")
+        self.palette_help_button.setAccessibleName("How the palette works")
+        self.palette_help_button.setFixedSize(24, 24)
+        self.palette_help_button.setStyleSheet(
+            "QToolButton { background: #303030; color: #f2f2f2; padding: 0px; border: 1px solid #4a4a4a; "
+            "border-radius: 12px; } QToolButton:hover { background: #454545; }")
+        # The tags make Qt break the text into lines.
+        self.palette_help_button.setToolTip(
+            "<p>Select a part, then choose a color. The outlined color is the one the part has now.</p>"
+            "<p>Each recipe repeats its letters as printed layers: C = cyan, M = magenta, Y = yellow. "
+            "For example, cy alternates cyan and yellow.</p>")
+        self.palette_help_button.clicked.connect(lambda: _V58.QtWidgets.QToolTip.showText(
+            self.palette_help_button.mapToGlobal(self.palette_help_button.rect().bottomLeft()),
+            self.palette_help_button.toolTip(), self.palette_help_button))
+        self.palette_row.addWidget(self.palette_help_button)
 
     def _on_expanded_palette_toggle(self, _checked: bool) -> None:
         self._load_palette(self.current_palette_name)
@@ -329,18 +290,3 @@ class QtAssignColorsApp(_V61.QtAssignColorsApp):
             if str(entry.get("token", "")).strip().lower() == tok:
                 return entry
         return _entry_for_token(tok)
-
-    def _refresh_status_summary(self):
-        super()._refresh_status_summary()
-        try:
-            suffix = " | OVG/gray enabled" if (
-                _checked(getattr(self, "add_gray_checkbox", None))
-                or _checked(getattr(self, "add_orange_checkbox", None))
-                or _checked(getattr(self, "add_violet_checkbox", None))
-                or _checked(getattr(self, "add_green_checkbox", None))
-            ) else ""
-            text = self.toolbar_status_label.text()
-            if suffix and suffix not in text:
-                self.toolbar_status_label.setText(text + suffix)
-        except Exception:
-            pass

@@ -47,7 +47,7 @@ class CaptureView:
 def set_paint_mode(host, enabled):
     editor = host.paint_panel.editor
     if host._paint_active() != enabled:
-        click_action(editor, host._paint_action)
+        click_action(editor, host._paint_action if enabled else host._arrange_action)
     assert host._paint_active() == enabled
     assert host._paint_action.isChecked() == enabled
 
@@ -217,7 +217,7 @@ def main():
     set_paint_mode(host, False)
     enter_number(host.rot_y_spin, 90.0)
     enter_number(host.scale_spin, 0.75)
-    QtTest.QTest.mouseClick(host.center_plate_btn, QtCore.Qt.LeftButton)
+    host.center_plate_action.trigger()
     host._apply_move_delta([12.0, -9.0])
     assert_shared(host)
     pose = host._shared_paint_workspace.model.current_plan

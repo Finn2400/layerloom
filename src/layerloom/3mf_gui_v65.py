@@ -1552,13 +1552,6 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
         )
         self.part_numbers_checkbox.toggled.connect(self._sync_part_annotations)
         self.parts_table.parentWidget().layout().insertWidget(0, self.part_numbers_checkbox)
-        self.selected_name_label.setTextFormat(_V58.QtCore.Qt.PlainText)
-        self.selected_name_label.setWordWrap(True)
-        self.selected_name_label.setTextInteractionFlags(_V58.QtCore.Qt.TextSelectableByMouse)
-        self.selected_reference_label = _V58.QtWidgets.QLabel()
-        self.selected_reference_label.setObjectName("muted")
-        selected_layout = self.selected_name_label.parentWidget().layout().itemAt(1).layout()
-        selected_layout.insertWidget(0, self.selected_reference_label)
         self._sync_part_label_ui()
 
     def _reload_current(self):
@@ -1571,8 +1564,7 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
             return
         self._part_numbers_by_oid = _V58._build_part_number_map(self.model_objects)
         self.parts_table.setColumnCount(4)
-        shared = self._shared_paint_active()
-        self.parts_table.setHeaderLabels(["Part", "Paint" if shared else "Hex", "Pattern", "#"])
+        self.parts_table.setHeaderLabels(["Part", "Color", "Pattern", "#"])
         header = self.parts_table.header()
         header.setSectionResizeMode(3, _V58.QtWidgets.QHeaderView.ResizeToContents)
         if header.visualIndex(3) != 0:
@@ -1596,11 +1588,6 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
 
     def _update_selected_part_summary(self, oid):
         super()._update_selected_part_summary(oid)
-        if hasattr(self, "selected_reference_label"):
-            number = self._part_numbers_by_oid.get(oid)
-            self.selected_reference_label.setText(f"Part #{number}" if number else "")
-            self.selected_reference_label.setVisible(bool(number))
-            self.selected_name_label.setToolTip(self.selected_name_label.text())
         self._sync_part_annotations()
 
     def _sync_part_annotations(self, *_args):
@@ -1636,58 +1623,43 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
 
     def _build_viewer_overlays(self):
         super()._build_viewer_overlays()
-        try:
-            self.cancel_tool_btn.setText("View")
-            self.cancel_tool_btn.setToolTip("Return to selection and camera navigation.")
-            self.place_tool_btn.setText("Place")
-            self.place_tool_btn.setToolTip("Pick a face to place it on the build plate.")
-            self.cancel_tool_btn.setCheckable(True)
-            self.rotate_tool_btn.setCheckable(True)
-            self.place_tool_btn.setCheckable(True)
-        except Exception:
-            pass
         self.move_tool_btn = _V58.QtWidgets.QToolButton(text="Move")
-        self.move_tool_btn.setCheckable(True)
-        self.move_tool_btn.setToolTip("Move the whole model on the plate. Drag the model or edit Position X/Y below.")
-        self.move_tool_btn.clicked.connect(self._activate_move_tool)
-        self.rotate_tool_btn.setToolTip("Rotate the whole model. Drag a colored ring or edit Rotation X/Y/Z below.")
-        self.auto_place_btn = _V58.QtWidgets.QToolButton(text="Auto")
-        self.auto_place_btn.setToolTip("Scale down if needed, center on the build plate, and drop to Z=0.")
-        self.auto_place_btn.clicked.connect(self._auto_place_model)
-        self.fit_plate_btn = _V58.QtWidgets.QToolButton(text="Fit")
-        self.fit_plate_btn.setToolTip("Scale down to fit within the build-plate margin; never enlarges.")
-        self.fit_plate_btn.clicked.connect(self._fit_model_to_plate)
-        self.center_plate_btn = _V58.QtWidgets.QToolButton(text="Center")
-        self.center_plate_btn.setToolTip("Center the model footprint on the build plate.")
-        self.center_plate_btn.clicked.connect(self._center_model_on_plate)
-        self.drop_plate_btn = _V58.QtWidgets.QToolButton(text="Drop")
-        self.drop_plate_btn.setToolTip("Ground the current transform on the top of the build plate.")
-        self.drop_plate_btn.clicked.connect(self._drop_model_to_plate)
-        try:
-            action_row = self.viewer_top_overlay.layout().itemAt(0).layout()
-            ordered = (
-                self.cancel_tool_btn,
-                self.move_tool_btn,
-                self.rotate_tool_btn,
-                self.place_tool_btn,
-                self.auto_place_btn,
-                self.fit_plate_btn,
-                self.center_plate_btn,
-                self.drop_plate_btn,
-                self.reset_transform_btn,
-            )
-            for btn in ordered + (self.apply_transform_btn,):
-                action_row.removeWidget(btn)
-            for idx, btn in enumerate(ordered):
-                action_row.insertWidget(idx, btn)
-            self.apply_transform_btn.hide()
-            self.viewer_top_overlay.adjustSize()
-            self._position_viewer_overlays()
-        except Exception:
-            pass
-        position_row = _V58.QtWidgets.QHBoxLayout()
-        position_row.setSpacing(6)
-        position_row.addWidget(_V58.QtWidgets.QLabel("Position (center)"))
+        self.scale_tool_btn = _V58.QtWidgets.QToolButton(text="Scale")
+        self.tool_row.insertWidget(1, self.move_tool_btn)
+        self.tool_row.insertWidget(3, self.scale_tool_btn)
+        for button, tip in (
+            (self.cancel_tool_btn, "Click a part to select it. Drag to turn the view."),
+            (self.move_tool_btn, "Drag the whole model over the plate, or enter the position of its center."),
+            (self.rotate_tool_btn, "Drag a colored ring, or enter the angles. Esc goes back to View."),
+            (self.scale_tool_btn, "Make the whole model larger or smaller."),
+            (self.place_tool_btn, "Click a flat face to rest the model on it. Esc goes back to View."),
+        ):
+            button.setToolTip(tip)
+
+        self.more_tools_button = _V58.QtWidgets.QToolButton(text="More")
+        self.more_tools_button.setToolTip("Put the whole model on the plate in one step.")
+        self.more_tools_button.setPopupMode(_V58.QtWidgets.QToolButton.InstantPopup)
+        menu = _V58.QtWidgets.QMenu(self.more_tools_button)
+        menu.setToolTipsVisible(True)
+
+        def add(text, tip, run):
+            action = menu.addAction(text, run)
+            action.setToolTip(tip)
+            return action
+
+        self.auto_place_action = add("Place automatically", "Shrink the model if needed, center it and rest it on the plate.",
+                                     self._auto_place_model)
+        self.fit_plate_action = add("Shrink to fit", "Shrink the model until it fits the plate. It is never enlarged.",
+                                    self._fit_model_to_plate)
+        self.center_plate_action = add("Center", "Move the model to the middle of the plate.", self._center_model_on_plate)
+        self.drop_plate_action = add("Drop to plate", "Rest the lowest point of the model on the plate.",
+                                     self._drop_model_to_plate)
+        menu.addSeparator()
+        self.reset_transform_action = add("Reset placement", "Go back to the placement in the opened file.",
+                                          self._reset_transform_to_default)
+        self.more_tools_button.setMenu(menu)
+        self.tool_row.addWidget(self.more_tools_button)
+
         self.position_x_spin = _V58.QtWidgets.QDoubleSpinBox()
         self.position_y_spin = _V58.QtWidgets.QDoubleSpinBox()
         for axis, spin in (("X", self.position_x_spin), ("Y", self.position_y_spin)):
@@ -1695,21 +1667,12 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
             spin.setDecimals(3)
             spin.setSingleStep(1.0)
             spin.setSuffix(" mm")
-            spin.setKeyboardTracking(False)
             spin.setButtonSymbols(_V58.QtWidgets.QAbstractSpinBox.NoButtons)
             spin.setFixedWidth(100)
             spin.setAccessibleName(f"Position {axis} in millimeters")
             spin.setToolTip(f"{axis} coordinate of the whole model's footprint center on the plate, in millimeters.")
-            position_row.addWidget(_V58.QtWidgets.QLabel(axis))
-            position_row.addWidget(spin)
             spin.valueChanged.connect(self._on_position_value_change)
-        position_row.addWidget(_V58.QtWidgets.QLabel("Base Z: 0 mm"))
-        position_row.addStretch(1)
-        self.viewer_top_overlay.layout().insertLayout(1, position_row)
-        self.tool_hint_label = _V58.QtWidgets.QLabel()
-        self.tool_hint_label.setWordWrap(True)
-        self.tool_hint_label.setObjectName("muted")
-        self.viewer_top_overlay.layout().addWidget(self.tool_hint_label)
+        self.position_fields = self._add_tool_fields(("X", self.position_x_spin), ("Y", self.position_y_spin))
         self._configure_tool_mode_buttons()
         self._refresh_tool_button_states()
         self._position_viewer_overlays()
@@ -1721,11 +1684,11 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
             (self.cancel_tool_btn, lambda: self._set_viewer_tool_mode("normal")),
             (self.move_tool_btn, self._activate_move_tool),
             (self.rotate_tool_btn, self._activate_rotate_gizmo),
+            (self.scale_tool_btn, self._activate_scale_tool),
             (self.place_tool_btn, self._activate_place_on_plate),
         ):
             # Accessible checkbox actions may emit toggled without clicked.
             # Use one activation path for both accessibility and pointer input.
-            button.clicked.disconnect()
             button.setCheckable(True)
             self._tool_mode_button_group.addButton(button)
             button.toggled.connect(
@@ -1776,40 +1739,24 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
             finally:
                 spin.blockSignals(blocked)
 
-    def _tool_mode_label(self, mode: Optional[str] = None) -> str:
-        mode = (mode or self.viewer_tool_mode or "normal").lower()
-        if mode == "move":
-            return "Move"
-        return super()._tool_mode_label(mode)
-
     def _refresh_tool_button_states(self):
         mode = (getattr(self, "viewer_tool_mode", "normal") or "normal").lower()
-        for attr, checked in (
-            ("cancel_tool_btn", mode == "normal"),
-            ("move_tool_btn", mode == "move"),
-            ("rotate_tool_btn", mode == "gizmo"),
-            ("place_tool_btn", mode == "surface"),
+        for button, tool, fields in (
+            ("cancel_tool_btn", "normal", None),
+            ("move_tool_btn", "move", "position_fields"),
+            ("rotate_tool_btn", "gizmo", "rotation_fields"),
+            ("scale_tool_btn", "scale", "scale_fields"),
+            ("place_tool_btn", "surface", None),
         ):
-            btn = getattr(self, attr, None)
-            if btn is None:
-                continue
-            try:
-                blocked = btn.blockSignals(True)
-                btn.setChecked(bool(checked))
-                btn.blockSignals(blocked)
-            except Exception:
-                pass
-        if hasattr(self, "tool_hint_label"):
-            hints = {
-                "normal": "View: click a part to select it; drag to orbit the camera. Move and Rotate change the whole model.",
-                "move": "Move: drag the model or enter Position X/Y in mm. The base stays on the plate. Drag empty space to orbit the camera.",
-                "gizmo": "Rotate: drag a colored ring or enter Rotation X/Y/Z in degrees. Drag elsewhere to orbit the camera. Esc returns to View.",
-                "surface": "Place: click a highlighted flat face to rest it on the plate. Esc returns to View.",
-            }
-            self.tool_hint_label.setText(
-                hints.get(mode, hints["normal"])
-                + " Angles and scale are relative to the opened file; saved orientation is retained."
-            )
+            button = getattr(self, button, None)
+            if button is not None:
+                blocked = button.blockSignals(True)
+                button.setChecked(mode == tool)
+                button.blockSignals(blocked)
+            # Only the numbers of the chosen tool take room over the model.
+            if fields is not None and hasattr(self, fields):
+                getattr(self, fields).setVisible(mode == tool)
+        if hasattr(self, "position_fields"):
             self._position_viewer_overlays()
 
     def _set_viewer_tool_mode(self, mode: str):
@@ -1833,14 +1780,11 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
 
     def _update_transform_ui_state(self):
         super()._update_transform_ui_state()
-        if not hasattr(self, "move_tool_btn"):
-            return
         values = self._get_transform_values()
         enabled = bool(self.base_file) and not self.large_model_mode and values is not None
-        for attr in ("move_tool_btn", "auto_place_btn", "fit_plate_btn", "center_plate_btn", "drop_plate_btn"):
-            btn = getattr(self, attr, None)
-            if btn is not None:
-                btn.setEnabled(enabled)
+        for control in (self.move_tool_btn, self.scale_tool_btn, self.auto_place_action, self.fit_plate_action,
+                        self.center_plate_action, self.drop_plate_action):
+            control.setEnabled(enabled)
         for attr in ("position_x_spin", "position_y_spin", "rot_x_spin", "rot_y_spin", "rot_z_spin", "scale_spin"):
             spin = getattr(self, attr, None)
             if spin is not None:
@@ -2209,7 +2153,7 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
             return
         mode_before = getattr(self, "viewer_tool_mode", "normal")
         super()._refresh_preview_from_current_file(force=force)
-        if mode_before in {"move", "gizmo", "surface"} and self.viewer is not None and self.base_file and not self.large_model_mode:
+        if mode_before in {"move", "gizmo", "scale", "surface"} and self.viewer is not None and self.base_file and not self.large_model_mode:
             self.viewer_tool_mode = mode_before
             self._sync_viewer_tool_mode()
 
@@ -2227,7 +2171,9 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
                 on_move_commit=self._apply_move_delta,
                 on_tool_cancel=lambda: self._set_viewer_tool_mode("normal"),
             )
-            self.viewer.set_tool_mode(self.viewer_tool_mode, center=center, radius=radius)
+            # Scale only has a number field. In the 3D view, it works like View.
+            view_mode = "normal" if self.viewer_tool_mode == "scale" else self.viewer_tool_mode
+            self.viewer.set_tool_mode(view_mode, center=center, radius=radius)
             self._update_transform_ui_state()
             self._refresh_status_summary()
             self._refresh_transform_readout(self._last_transform_plan)
@@ -2245,6 +2191,17 @@ class QtAssignColorsApp(PaintWorkspaceHostMixin, _V62.QtAssignColorsApp):
         if not self._ensure_transform_preview_current(quiet=False):
             return
         self._set_viewer_tool_mode("move")
+
+    def _activate_scale_tool(self):
+        if not self.base_file:
+            self._warn("Scale", "Open a .3mf first.")
+            return
+        if self.large_model_mode:
+            self._warn("Scale", f"Scale is disabled in large-file safety mode.\n\n{self.large_model_reason}")
+            return
+        if not self._ensure_transform_preview_current(quiet=False):
+            return
+        self._set_viewer_tool_mode("scale")
 
     def _apply_move_delta(self, delta_xy):
         delta = _V58.np.asarray(delta_xy, dtype=_V58.np.float64).reshape(2)

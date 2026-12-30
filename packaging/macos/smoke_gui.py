@@ -261,7 +261,7 @@ def main(directory: str) -> int:
         diagnostics.mark("arrange_startup_verified")
 
         def toggle_paint(enabled):
-            button = window._main_toolbar.widgetForAction(window._paint_action)
+            button = window._main_toolbar.widgetForAction(window._paint_action if enabled else window._arrange_action)
             assert button is not None and button.isVisible() and button.isEnabled()
             if window._paint_active() != enabled:
                 button.click()
@@ -321,7 +321,7 @@ def main(directory: str) -> int:
             try:
                 qt.QDialog.exec_ = accept_benchy_export
                 file_dialogs.get_save_file_name = lambda *a, **k: (str(benchy_output), "3MF (*.3mf)")
-                weave_action = next(action for action, label in window._workspace_action_labels if label == "Weave")
+                weave_action = window._weave_action
                 assert weave_action.isEnabled()
                 diagnostics.mark("benchy_export:start")
                 weave_action.trigger()

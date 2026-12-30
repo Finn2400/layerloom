@@ -208,7 +208,6 @@ from layerloom.gui_app import _load_current_gui_module
 
 gui = _load_current_gui_module()
 app = QtWidgets.QApplication([])
-legacy_clicks = []
 
 class Window(gui.QtAssignColorsApp):
     def __init__(self):
@@ -222,9 +221,8 @@ class Window(gui.QtAssignColorsApp):
         self.preview_checks = 0
         self.mode_changes = []
         self.warnings = []
-        for name in ("cancel_tool_btn", "move_tool_btn", "rotate_tool_btn", "place_tool_btn"):
+        for name in ("cancel_tool_btn", "move_tool_btn", "rotate_tool_btn", "scale_tool_btn", "place_tool_btn"):
             button = QtWidgets.QToolButton(self)
-            button.clicked.connect(lambda: legacy_clicks.append("clicked"))
             setattr(self, name, button)
         self._configure_tool_mode_buttons()
         self._refresh_tool_button_states()
@@ -238,18 +236,18 @@ class Window(gui.QtAssignColorsApp):
 
 window = Window()
 buttons = {"normal": window.cancel_tool_btn, "move": window.move_tool_btn,
-           "gizmo": window.rotate_tool_btn, "surface": window.place_tool_btn}
+           "gizmo": window.rotate_tool_btn, "scale": window.scale_tool_btn, "surface": window.place_tool_btn}
 def assert_mode(mode):
     assert window.viewer_tool_mode == mode
     assert [name for name, button in buttons.items() if button.isChecked()] == [mode]
 
 assert_mode("normal")
 # Reproduce accessibility's checked-state action without a clicked signal.
-for mode in ("move", "gizmo", "surface", "normal"):
+for mode in ("move", "gizmo", "scale", "surface", "normal"):
     buttons[mode].setChecked(True)
     assert_mode(mode)
-assert window.preview_checks == 3
-assert window.mode_changes == ["move", "gizmo", "surface", "normal"]
+assert window.preview_checks == 4
+assert window.mode_changes == ["move", "gizmo", "scale", "surface", "normal"]
 
 # Ordinary clicks use exactly the same path; clicking the current mode keeps it.
 window.move_tool_btn.click()
@@ -258,7 +256,6 @@ checks = window.preview_checks
 window.move_tool_btn.click()
 assert_mode("move")
 assert window.preview_checks == checks
-assert not legacy_clicks
 
 # Programmatic mode synchronization must not trigger another activation.
 window._set_viewer_tool_mode("gizmo")

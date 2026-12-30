@@ -77,12 +77,7 @@ def save_via_ui(window, output):
 
 
 def screenshot(window, output, *, host=None, overlays=()):
-    popup = window.tool_settings_menu if window.tool_settings_menu.isVisible() else None
-    if popup is None:
-        settle(window)
-    else:
-        window.plotter.render()
-        QtWidgets.QApplication.processEvents()
+    settle(window)
     host = host or window
     # macOS QWidget.grab omits VTK's native OpenGL child. Capture that same
     # render window's framebuffer separately, and place its unaltered pixels at
@@ -107,29 +102,16 @@ def screenshot(window, output, *, host=None, overlays=()):
         painter.drawPixmap(overlay_origin, overlay_pixels)
         overlay_records.append({"path": str(overlay_path), "sha256": digest(overlay_path),
                                 "origin": [overlay_origin.x(), overlay_origin.y()]})
-    popup_record = {}
-    if popup is not None:
-        # QMenu is a separate native window. Capture its actual pixels and
-        # position, just as for VTK, instead of omitting it from the host grab.
-        popup_path = output.with_name(output.stem + "_popover.png")
-        popup_pixels = popup.grab()
-        assert popup_pixels.save(str(popup_path))
-        popup_origin = host.mapFromGlobal(popup.mapToGlobal(QtCore.QPoint(0, 0)))
-        painter.drawPixmap(popup_origin, popup_pixels)
-        popup_record = {"raw_popover": str(popup_path), "raw_popover_sha256": digest(popup_path),
-                        "popover_origin": [popup_origin.x(), popup_origin.y()]}
     painter.end()
     assert result.save(str(output))
     return {"path": str(output), "sha256": digest(output),
-            "method": ("Native Qt QWidget.grab chrome with same-instant VTK framebuffer at exact viewport rectangle"
-                       + (" and native QMenu pixels at its actual position" if popup is not None else "")),
+            "method": "Native Qt QWidget.grab chrome with same-instant VTK framebuffer at exact viewport rectangle",
             "mapped_preview_enabled": window.preview_mapping.isChecked(),
             "viewport_colors": "mapped palette colors" if window.preview_mapping.isChecked() else "document surface paint colors",
             "mapping_table": {"palette": window.palette_combo.currentText(), "mode": window._mapping_mode,
                               "rows": window.mapping_table.rowCount()},
             "raw_viewport": str(viewport_path), "raw_viewport_sha256": digest(viewport_path),
-            "native_qt_overlays": overlay_records,
-            **popup_record}
+            "native_qt_overlays": overlay_records}
 
 
 def close(window):
@@ -254,13 +236,10 @@ def main_integration(source, gui_dir):
     main = module.QtAssignColorsApp()
     main.show()
     QtWidgets.QApplication.processEvents()
-    assert main._paint_active()
-    assert main._paint_action.text() == "Paint"
+    assert not main._paint_active()
     # The production loaded-source field must win over a normalized temp file.
     main.source_file_path = str(source)
     main.base_file = "/deliberately-not-the-original-normalized-model.3mf"
-    click_action(main, main._paint_action)
-    QtWidgets.QApplication.processEvents()
     QtTest.QTest.mouseClick(action_button(main, main._paint_action), QtCore.Qt.LeftButton)
     QtWidgets.QApplication.processEvents()
     assert main._paint_active()

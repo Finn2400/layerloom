@@ -66,8 +66,8 @@ opening another copy.
 
 With Benchy open, turn on **Paint** in the main toolbar, choose **Surface
 select**, click a surface, pick a color, and click **Apply paint**. Try Undo
-and Redo. Choose **Save paint…** to keep an editable `.llpaint` project, then
-reopen it with **Open…**. Export a separate
+and Redo. Choose **Save** to keep an editable `.llpaint` project, then
+reopen it with **Open**. Export a separate
 `.3mf` for slicing: it contains the physical filament geometry generated from
 those colors. It does not retain editable face paint. See the [tutorial](tutorial.md)
 for selection tools, the larger Benchy example, and export limits.

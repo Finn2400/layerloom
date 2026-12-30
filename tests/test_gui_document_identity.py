@@ -51,7 +51,6 @@ def document_window(tmp_path):
             self.current_palette_name = "Normal"
             self.current_palette = [gui._V62._entry_for_token(token) for token in ("c", "m", "y")]
             self.errors = []
-            self.toolbar_status_label = SimpleNamespace(setText=lambda text: setattr(self, "summary", text))
             self.status_bar = SimpleNamespace(showMessage=lambda *args: None)
             self.first_layer_color_combo = SimpleNamespace(currentData=lambda: "auto")
             self.layer_height_spin = SimpleNamespace(value=lambda: 0.2)
@@ -82,8 +81,8 @@ def document_window(tmp_path):
         def _error(self, title, message):
             self.errors.append((title, message))
 
-        def _tool_mode_label(self):
-            return "View"
+        def _refresh_model_info(self):
+            pass
 
         def setWindowTitle(self, title):
             self.title = title

@@ -1533,6 +1533,48 @@ class PaletteSwatchButton(QtWidgets.QToolButton):
         painter.drawRect(0, 0, 45, 21)
         painter.end()
         self.setIcon(QtGui.QIcon(pix))
+        self.current = False
+
+    def set_current(self, current: bool):
+        """Mark the color that the selected part has now."""
+        if current != self.current:
+            self.current = current
+            self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.current:
+            painter = QtGui.QPainter(self)
+            painter.setRenderHint(QtGui.QPainter.Antialiasing)
+            painter.setPen(QtGui.QPen(QtGui.QColor("#ffffff"), 2))
+            painter.drawRoundedRect(QtCore.QRectF(self.rect()).adjusted(1, 1, -1, -1), 4, 4)
+
+
+class PartColorDelegate(QtWidgets.QStyledItemDelegate):
+    """Shows the color of a part instead of its code, which stays in the tool tip."""
+
+    def paint(self, painter, option, index):
+        color = QtGui.QColor(index.data() or "")
+        if not color.isValid():
+            super().paint(painter, option, index)
+            return
+        option = QtWidgets.QStyleOptionViewItem(option)
+        self.initStyleOption(option, index)
+        option.text = ""
+        option.widget.style().drawControl(QtWidgets.QStyle.CE_ItemViewItem, option, painter, option.widget)
+        painter.save()
+        painter.setPen(QtGui.QPen(QtGui.QColor("#8a8a8a")))
+        painter.setBrush(color)
+        box = QtCore.QRect(0, 0, 28, min(12, option.rect.height() - 4))
+        box.moveCenter(option.rect.center())
+        painter.drawRect(box)
+        painter.restore()
+
+    def helpEvent(self, event, view, option, index):
+        if event.type() == QtCore.QEvent.ToolTip and index.data():
+            QtWidgets.QToolTip.showText(event.globalPos(), index.data(), view)
+            return True
+        return super().helpEvent(event, view, option, index)
 
 
 class PaletteScrollArea(QtWidgets.QScrollArea):
@@ -1553,16 +1595,6 @@ class OverlayHostWidget(QtWidgets.QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.owner._position_viewer_overlays()
-
-
-class TextColumn(QtWidgets.QWidget):
-    """A column that asks for the height its wrapped texts need at its width."""
-
-    def event(self, event):
-        handled = super().event(event)
-        if event.type() in (QtCore.QEvent.Resize, QtCore.QEvent.LayoutRequest) and self.layout() is not None:
-            self.setMinimumHeight(self.layout().minimumHeightForWidth(self.width()))
-        return handled
 
 
 class EmbeddedPVViewer(PVWindow):
@@ -2003,7 +2035,6 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             QScrollArea#sidebarScroll { background: transparent; border: none; padding: 0; }
             QFrame#overlayFrame { background: rgba(30, 30, 30, 175); border-radius: 8px; }
             QLabel#muted { color: #b7b7b7; }
-            QLabel#titleValue { color: #ffffff; font-weight: 600; }
             QGroupBox { border: 1px solid #414141; border-radius: 8px; margin-top: 6px; }
             QGroupBox::title { subcontrol-origin: margin; left: 8px; padding: 0 4px; color: #f0f0f0; }
             QTreeWidget, QAbstractItemView { background: #151515; alternate-background-color: #191919; border: 1px solid #3c3c3c; }
@@ -2014,6 +2045,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             QToolBar { spacing: 6px; }
             QToolBar, QMenuBar, QStatusBar { background: #202020; border: none; }
             QPushButton, QToolButton, QCheckBox { padding: 4px 8px; }
+            QPushButton:disabled, QToolButton:disabled { color: #8a8a8a; }
             QToolButton:checked { background: rgba(88, 139, 191, 0.35); border-radius: 4px; }
             """
         )
@@ -2125,7 +2157,8 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         parts_layout.setContentsMargins(6, 8, 6, 6)
         self.parts_table = QtWidgets.QTreeWidget()
         self.parts_table.setColumnCount(3)
-        self.parts_table.setHeaderLabels(["Part", "Hex", "Pattern"])
+        self.parts_table.setHeaderLabels(["Part", "Color", "Pattern"])
+        self.parts_table.setItemDelegateForColumn(1, PartColorDelegate(self.parts_table))
         self.parts_table.setAlternatingRowColors(True)
         self.parts_table.setRootIsDecorated(False)
         self.parts_table.setUniformRowHeights(True)
@@ -2138,31 +2171,11 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         parts_layout.addWidget(self.parts_table)
         splitter_right.addWidget(parts_box)
 
-        lower_right = TextColumn()
+        lower_right = QtWidgets.QWidget()
         lower_layout = QtWidgets.QVBoxLayout(lower_right)
         lower_layout.setContentsMargins(0, 0, 0, 0)
         lower_layout.setSpacing(10)
         splitter_right.addWidget(lower_right)
-
-        selected_box = QtWidgets.QGroupBox("Selected Part")
-        selected_layout = QtWidgets.QHBoxLayout(selected_box)
-        selected_layout.setContentsMargins(10, 10, 10, 8)
-        self.selected_swatch = QtWidgets.QLabel()
-        self.selected_swatch.setFixedSize(28, 28)
-        self.selected_swatch.setStyleSheet("background: transparent; border: 1px solid #626262; border-radius: 4px;")
-        selected_layout.addWidget(self.selected_swatch, 0, QtCore.Qt.AlignTop)
-        selected_text_col = QtWidgets.QVBoxLayout()
-        self.selected_name_label = QtWidgets.QLabel("No part selected")
-        self.selected_name_label.setObjectName("titleValue")
-        self.selected_hex_label = QtWidgets.QLabel("Hex: —")
-        self.selected_token_label = QtWidgets.QLabel("Pattern: —")
-        for lbl in (self.selected_hex_label, self.selected_token_label):
-            lbl.setObjectName("muted")
-        selected_text_col.addWidget(self.selected_name_label)
-        selected_text_col.addWidget(self.selected_hex_label)
-        selected_text_col.addWidget(self.selected_token_label)
-        selected_layout.addLayout(selected_text_col, 1)
-        lower_layout.addWidget(selected_box)
 
         palette_box = QtWidgets.QGroupBox("Palette")
         palette_layout = QtWidgets.QVBoxLayout(palette_box)
@@ -2173,22 +2186,25 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         self.palette_combo = QtWidgets.QComboBox()
         self.palette_combo.addItems(list(PALETTE_FILES.keys()))
         self.palette_combo.setCurrentText(self.current_palette_name)
+        self.palette_combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.palette_combo.setMinimumContentsLength(8)
         self.palette_combo.currentTextChanged.connect(self._on_palette_change)
         self.palette_count_label = QtWidgets.QLabel("0 colors")
         self.palette_count_label.setObjectName("muted")
+        self.limit_two_checkbox = QtWidgets.QCheckBox("Up to two colors")
+        self.limit_two_checkbox.toggled.connect(self._on_two_color_toggle)
         palette_row.addWidget(self.palette_combo, 1)
         palette_row.addWidget(self.palette_count_label)
+        palette_row.addWidget(self.limit_two_checkbox)
+        self.palette_row = palette_row
         palette_layout.addLayout(palette_row)
 
         filter_row = QtWidgets.QHBoxLayout()
         filter_row.setSpacing(8)
-        self.limit_two_checkbox = QtWidgets.QCheckBox("Up to two colors")
-        self.limit_two_checkbox.toggled.connect(self._on_two_color_toggle)
         self.add_black_checkbox = QtWidgets.QCheckBox("Add K")
         self.add_black_checkbox.toggled.connect(self._on_bw_toggle)
         self.add_white_checkbox = QtWidgets.QCheckBox("Add W")
         self.add_white_checkbox.toggled.connect(self._on_bw_toggle)
-        filter_row.addWidget(self.limit_two_checkbox)
         filter_row.addWidget(self.add_black_checkbox)
         filter_row.addWidget(self.add_white_checkbox)
         filter_row.addStretch(1)
@@ -2212,7 +2228,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         self.palette_scroll.setWidgetResizable(True)
         self.palette_scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
         self.palette_scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
-        self._palette_swatches, self._palette_columns = [], 0
+        self._palette_swatches, self._palette_columns, self._current_token = [], 0, None
         self.palette_inner = QtWidgets.QWidget()
         self.palette_grid = QtWidgets.QGridLayout(self.palette_inner)
         self.palette_grid.setContentsMargins(0, 0, 0, 0)
@@ -2238,6 +2254,10 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
 
         self.status_bar = QtWidgets.QStatusBar()
         self.setStatusBar(self.status_bar)
+        self.model_info_label = QtWidgets.QLabel()
+        self.model_info_label.setTextFormat(QtCore.Qt.RichText)
+        self.status_bar.addPermanentWidget(self.model_info_label)
+        self.layer_height_spin.valueChanged.connect(self._refresh_model_info)
         self.status_bar.showMessage("Ready")
         splitter.setSizes([1030, 540])
         splitter_right.setSizes([235, 645])
@@ -2245,17 +2265,15 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
     def _build_menus(self):
         menu = self.menuBar()
         file_menu = menu.addMenu("File")
-        file_menu.addAction("Open 3MF…", self._on_open)
-        file_menu.addAction("Open GLB…", self._on_open_glb)
+        file_menu.addAction("Open model or project…", self._on_open)
         file_menu.addSeparator()
-        save_action = file_menu.addAction("Save Labeled 3MF…", self._on_save)
-        save_action.setToolTip("Save the full model with its current position, rotation, scale, and assigned colors.")
+        self._save_menu_action = file_menu.addAction("Save…", self._on_save)
         file_menu.addSeparator()
         file_menu.addAction("Exit", self.close)
 
         tools_menu = menu.addMenu("Tools")
-        tools_menu.addAction("Refresh 3D", self._on_preview)
-        tools_menu.addAction("Weave", self._on_weave)
+        self._refresh_action = tools_menu.addAction("Refresh 3D", self._on_preview)
+        self._weave_menu_action = tools_menu.addAction("Weave", self._on_weave)
 
         debug_menu = menu.addMenu("Debug")
         debug_menu.addAction("Dump Map", self._dump_assignments)
@@ -2263,44 +2281,45 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
     def _build_toolbar(self):
         toolbar = QtWidgets.QToolBar("Main")
         toolbar.setMovable(False)
-        toolbar.setIconSize(QtCore.QSize(16, 16))
+        toolbar.setIconSize(QtCore.QSize(18, 18))
         self.addToolBar(toolbar)
+        self._main_toolbar = toolbar
 
-        open_action = QtWidgets.QAction("Open 3MF", self)
-        open_action.triggered.connect(self._on_open)
-        open_glb_action = QtWidgets.QAction("Open GLB", self)
-        open_glb_action.triggered.connect(self._on_open_glb)
-        save_action = QtWidgets.QAction("Save Labeled 3MF", self)
-        save_action.setToolTip("Save the full model with its current position, rotation, scale, and assigned colors.")
-        save_action.triggered.connect(self._on_save)
-        preview_action = QtWidgets.QAction("Refresh 3D", self)
-        preview_action.setToolTip("Refresh the model and its assigned colors. Use Weave to create printable color layers.")
-        preview_action.triggered.connect(self._on_preview)
-        weave_action = QtWidgets.QAction("Weave", self)
-        weave_action.triggered.connect(self._on_weave)
+        self._open_action = QtWidgets.QAction("Open", self)
+        self._open_action.setToolTip("Open a model or paint project.")
+        self._open_action.triggered.connect(self._on_open)
+        self._load_example_action = QtWidgets.QAction("Benchy example", self)
+        self._load_example_action.triggered.connect(self._on_load_example)
+        self.examples_button = QtWidgets.QToolButton()
+        self.examples_button.setArrowType(QtCore.Qt.DownArrow)
+        self.examples_button.setAccessibleName("Open an example")
+        self.examples_button.setToolTip("Open an example")
+        self.examples_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        self.examples_button.setStyleSheet("QToolButton { padding: 4px 2px; } QToolButton::menu-indicator { image: none; }")
+        self.examples_menu = QtWidgets.QMenu(self.examples_button)
+        self.examples_menu.addAction(self._load_example_action)
+        self.examples_button.setMenu(self.examples_menu)
+        self._save_action = QtWidgets.QAction("Save", self)
+        self._save_action.triggered.connect(self._on_save)
+        self._weave_action = QtWidgets.QAction("Weave", self)
+        self._weave_action.triggered.connect(self._on_weave)
 
-        toolbar.addAction(open_action)
-        toolbar.addAction(open_glb_action)
-        toolbar.addAction(save_action)
-        toolbar.addSeparator()
-        toolbar.addAction(preview_action)
-        toolbar.addSeparator()
-
-        self.glb_colors_spin = QtWidgets.QSpinBox()
+        # Set by the import dialog of colored models.
+        self.glb_colors_spin = QtWidgets.QSpinBox(self)
         self.glb_colors_spin.setRange(2, 512)
         self.glb_colors_spin.setValue(64)
-        self.glb_colors_spin.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons)
-        self.glb_colors_spin.setFixedWidth(58)
+        self.glb_colors_spin.hide()
 
         self.layer_height_spin = QtWidgets.QDoubleSpinBox()
         self.layer_height_spin.setDecimals(3)
         self.layer_height_spin.setRange(0.01, 10.0)
         self.layer_height_spin.setSingleStep(0.01)
         self.layer_height_spin.setValue(0.16)
+        self.layer_height_spin.setSuffix(" mm")
         self.layer_height_spin.setAccessibleName("Layer height in millimeters")
         self.layer_height_spin.setToolTip("Thickness of each printable layer generated by Weave.")
         self.layer_height_spin.setButtonSymbols(QtWidgets.QAbstractSpinBox.NoButtons)
-        self.layer_height_spin.setFixedWidth(72)
+        self.layer_height_spin.setFixedWidth(82)
 
         self.first_layer_color_combo = QtWidgets.QComboBox()
         self.first_layer_color_combo.setFixedWidth(142)
@@ -2319,23 +2338,19 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
                 token,
             )
 
-        toolbar.addWidget(self._toolbar_label("GLB colors"))
-        toolbar.addWidget(self.glb_colors_spin)
-        toolbar.addSeparator()
-        toolbar.addWidget(self._toolbar_label("Layer height (mm)"))
-        toolbar.addWidget(self.layer_height_spin)
-        toolbar.addSeparator()
-        toolbar.addWidget(self._toolbar_label("First layer"))
-        toolbar.addWidget(self.first_layer_color_combo)
-        toolbar.addSeparator()
-        toolbar.addAction(weave_action)
-        toolbar.addSeparator()
+        toolbar.addAction(self._open_action)
+        toolbar.addWidget(self.examples_button)
+        toolbar.addAction(self._save_action)
 
-        self.toolbar_status_label = QtWidgets.QLabel("No model loaded")
-        self.toolbar_status_label.setObjectName("muted")
-        toolbar.addWidget(self.toolbar_status_label)
-        self.layer_height_spin.valueChanged.connect(self._refresh_layer_height_preview)
-        self._refresh_layer_height_preview()
+        space = QtWidgets.QWidget()
+        space.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
+        self._toolbar_space = toolbar.addWidget(space)
+        # For models that weave with the settings here. The others ask for them after a click on Weave.
+        self._weave_setting_actions = [
+            toolbar.addWidget(self._toolbar_label("Layer height")), toolbar.addWidget(self.layer_height_spin),
+            toolbar.addWidget(self._toolbar_label("First layer")), toolbar.addWidget(self.first_layer_color_combo),
+        ]
+        toolbar.addAction(self._weave_action)
 
     def _toolbar_label(self, text: str):
         label = QtWidgets.QLabel(text)
@@ -2343,99 +2358,80 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         return label
 
     def _build_viewer_overlays(self):
+        """A slim strip with the tools, the number fields of the chosen tool, and a menu with the camera views."""
         self.viewer_top_overlay = QtWidgets.QFrame(self.viewer_host)
         self.viewer_top_overlay.setObjectName("overlayFrame")
-        top_outer = QtWidgets.QVBoxLayout(self.viewer_top_overlay)
-        top_outer.setContentsMargins(10, 8, 10, 8)
-        top_outer.setSpacing(8)
+        strip = QtWidgets.QVBoxLayout(self.viewer_top_overlay)
+        strip.setContentsMargins(6, 5, 6, 5)
+        strip.setSpacing(5)
+        # The strip always has the size its visible content needs.
+        strip.setSizeConstraint(QtWidgets.QLayout.SetFixedSize)
 
-        action_row = QtWidgets.QHBoxLayout()
-        action_row.setSpacing(6)
+        self.tool_row = QtWidgets.QHBoxLayout()
+        self.tool_row.setSpacing(4)
+        self.cancel_tool_btn = QtWidgets.QToolButton(text="View")
         self.rotate_tool_btn = QtWidgets.QToolButton(text="Rotate")
-        self.rotate_tool_btn.clicked.connect(self._activate_rotate_gizmo)
-        self.place_tool_btn = QtWidgets.QToolButton(text="Place on Plate")
-        self.place_tool_btn.clicked.connect(self._activate_place_on_plate)
-        self.place_on_plate_btn = self.place_tool_btn
-        self.cancel_tool_btn = QtWidgets.QToolButton(text="Cancel")
-        self.cancel_tool_btn.clicked.connect(lambda: self._set_viewer_tool_mode("normal"))
-        self.apply_transform_btn = QtWidgets.QToolButton(text="Apply")
-        self.apply_transform_btn.clicked.connect(self._apply_transform_preview)
-        self.reset_transform_btn = QtWidgets.QToolButton(text="Reset")
-        self.reset_transform_btn.clicked.connect(self._reset_transform_to_default)
-        for btn in (
-            self.rotate_tool_btn,
-            self.place_tool_btn,
-            self.cancel_tool_btn,
-            self.apply_transform_btn,
-            self.reset_transform_btn,
-        ):
-            action_row.addWidget(btn)
-        action_row.addStretch(1)
-        top_outer.addLayout(action_row)
+        self.place_tool_btn = QtWidgets.QToolButton(text="Place")
+        for btn in (self.cancel_tool_btn, self.rotate_tool_btn, self.place_tool_btn):
+            btn.setCheckable(True)
+            self.tool_row.addWidget(btn)
+        strip.addLayout(self.tool_row)
 
-        transform_row = QtWidgets.QHBoxLayout()
-        transform_row.setSpacing(6)
-        transform_row.addWidget(QtWidgets.QLabel("Rotation"))
-        for label_text, spin in (
-            ("X", self.rot_x_spin),
-            ("Y", self.rot_y_spin),
-            ("Z", self.rot_z_spin),
-            ("Scale", self.scale_spin),
-        ):
-            lbl = QtWidgets.QLabel(label_text)
-            lbl.setObjectName("muted")
-            transform_row.addWidget(lbl)
-            spin.setKeyboardTracking(False)
-            if label_text != "Scale":
-                spin.setSuffix("°")
-                spin.setAccessibleName(f"Rotation {label_text} in degrees")
-                spin.setToolTip(f"Rotate the whole model about {label_text}, in degrees.")
-            else:
-                spin.setSuffix("×")
-                spin.setAccessibleName("Model scale factor")
-                spin.setToolTip("Scale the whole model. 1× is its original size.")
-            spin.setFixedWidth(82 if label_text != "Scale" else 90)
-            transform_row.addWidget(spin)
-        transform_row.addStretch(1)
-        top_outer.addLayout(transform_row)
+        for axis, spin in (("X", self.rot_x_spin), ("Y", self.rot_y_spin), ("Z", self.rot_z_spin)):
+            spin.setSuffix("°")
+            spin.setFixedWidth(82)
+            spin.setAccessibleName(f"Rotation {axis} in degrees")
+            spin.setToolTip(f"Rotate the whole model about {axis}, in degrees from the opened file.")
+        self.scale_spin.setSuffix("×")
+        self.scale_spin.setFixedWidth(90)
+        self.scale_spin.setAccessibleName("Model scale factor")
+        self.scale_spin.setToolTip("Scale the whole model. 1× is the size in the opened file.")
+        self.rotation_fields = self._add_tool_fields(
+            ("X", self.rot_x_spin), ("Y", self.rot_y_spin), ("Z", self.rot_z_spin))
+        self.scale_fields = self._add_tool_fields(("Scale", self.scale_spin))
 
-        self.transform_info_label = QtWidgets.QLabel("Open a 3MF or GLB to begin.")
+        # Empty as long as nothing about the placement needs attention.
+        self.transform_info_label = QtWidgets.QLabel()
         self.transform_info_label.setWordWrap(True)
-        self.transform_info_label.setObjectName("muted")
-        top_outer.addWidget(self.transform_info_label)
+        self.transform_info_label.setFixedWidth(330)
+        self.transform_info_label.hide()
+        strip.addWidget(self.transform_info_label)
 
         self.camera_overlay = QtWidgets.QFrame(self.viewer_host)
         self.camera_overlay.setObjectName("overlayFrame")
-        cam_layout = QtWidgets.QHBoxLayout(self.camera_overlay)
-        cam_layout.setContentsMargins(8, 6, 8, 6)
-        cam_layout.setSpacing(4)
-        for label, callback in (
-            ("Top", lambda: self._set_camera_view("top")),
-            ("Bottom", lambda: self._set_camera_view("bottom")),
-            ("Front", lambda: self._set_camera_view("front")),
-            ("Back", lambda: self._set_camera_view("back")),
-            ("Left", lambda: self._set_camera_view("left")),
-            ("Right", lambda: self._set_camera_view("right")),
-            ("Iso", lambda: self._set_camera_view("iso")),
-        ):
-            btn = QtWidgets.QToolButton()
-            btn.setText(label)
-            btn.clicked.connect(callback)
-            cam_layout.addWidget(btn)
-        self.camera_overlay.adjustSize()
-        self.viewer_top_overlay.adjustSize()
-        self._position_viewer_overlays()
+        camera_layout = QtWidgets.QHBoxLayout(self.camera_overlay)
+        camera_layout.setContentsMargins(6, 5, 6, 5)
+        self.camera_button = QtWidgets.QToolButton(text="Camera")
+        self.camera_button.setToolTip("Look at the model from one side.")
+        self.camera_button.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        camera_menu = QtWidgets.QMenu(self.camera_button)
+        for view in ("Top", "Bottom", "Front", "Back", "Left", "Right", "Iso"):
+            camera_menu.addAction(view, lambda view=view.lower(): self._set_camera_view(view))
+        self.camera_button.setMenu(camera_menu)
+        camera_layout.addWidget(self.camera_button)
 
-    def _least_tools_width(self) -> int:
-        """How narrow the tools can get while every name and number in them stays readable."""
-        layout = self.viewer_top_overlay.layout()
-        rows = [layout.itemAt(index).minimumSize().width() for index in range(layout.count())]
-        buttons = [btn for btn in self.viewer_top_overlay.findChildren(QtWidgets.QToolButton) if not btn.isHidden()]
-        # In a narrow row, Qt cuts the widest buttons down to one width. It has to hold the longest name.
-        enough = 10 + max(btn.fontMetrics().horizontalAdvance(btn.text()) for btn in buttons)
-        rows[0] -= sum(max(0, btn.sizeHint().width() - enough) for btn in buttons)
-        margins = layout.contentsMargins()
-        return max(rows) + margins.left() + margins.right()
+    def _add_tool_fields(self, *fields):
+        """One row of the strip with the number fields of one tool."""
+        row = QtWidgets.QWidget()
+        layout = QtWidgets.QHBoxLayout(row)
+        layout.setContentsMargins(2, 0, 2, 0)
+        layout.setSpacing(6)
+        for text, spin in fields:
+            label = QtWidgets.QLabel(text)
+            label.setObjectName("muted")
+            layout.addWidget(label)
+            spin.setKeyboardTracking(False)
+            layout.addWidget(spin)
+        layout.addStretch(1)
+        row.hide()
+        self.viewer_top_overlay.layout().addWidget(row)
+        return row
+
+    def _set_placement_notice(self, text: str, color: str = "#ffb347"):
+        self.transform_info_label.setText(text)
+        self.transform_info_label.setStyleSheet(f"color: {color};")
+        self.transform_info_label.setVisible(bool(text))
+        self._position_viewer_overlays()
 
     def _position_viewer_overlays(self):
         if not hasattr(self, "camera_overlay"):
@@ -2444,20 +2440,8 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         host_rect = self.viewer_host.rect()
         self.viewer_top_overlay.adjustSize()
         self.camera_overlay.adjustSize()
-        max_w = host_rect.width() - (margin * 3) - self.camera_overlay.width()
-        # The camera buttons stay beside the tools while both are readable. With less room, they go to the lower right.
-        lower = max_w < self._least_tools_width()
-        max_w = max(340, host_rect.width() - margin * 2) if lower else max_w
-        self.viewer_top_overlay.setMaximumWidth(max_w)
-        width = min(max_w, self.viewer_top_overlay.sizeHint().width())
-        layout = self.viewer_top_overlay.layout()
-        height = layout.totalHeightForWidth(width) if layout.hasHeightForWidth() else self.viewer_top_overlay.sizeHint().height()
-        self.viewer_top_overlay.resize(width, max(height, self.viewer_top_overlay.minimumSizeHint().height()))
         self.viewer_top_overlay.move(margin, margin)
-        self.camera_overlay.move(
-            max(margin, host_rect.width() - self.camera_overlay.width() - margin),
-            max(margin, host_rect.height() - self.camera_overlay.height() - margin) if lower else margin,
-        )
+        self.camera_overlay.move(max(margin, host_rect.width() - self.camera_overlay.width() - margin), margin)
         if hasattr(self, "viewer_empty_hint"):
             max_w = min(520, max(260, host_rect.width() - 140))
             self.viewer_empty_hint.setMaximumWidth(max_w)
@@ -2480,10 +2464,6 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             self.viewer_empty_hint.hide()
         self._position_viewer_overlays()
     
-    def _refresh_layer_height_preview(self):
-        # The build-plate reference is now static; the spinbox still controls weave/export.
-        return
-
     def _make_rotation_spin(self):
         spin = QtWidgets.QDoubleSpinBox()
         spin.setDecimals(3)
@@ -2534,6 +2514,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         for entry in self.current_palette:
             btn = PaletteSwatchButton(entry)
             btn.clicked.connect(lambda _checked=False, e=entry: self._assign_selected(e))
+            btn.set_current(entry["token"] == self._current_token)
             self._palette_swatches.append(btn)
         self._arrange_palette_swatches()
 
@@ -2676,14 +2657,6 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
     def _rotation_matrices_equal(self, a: np.ndarray, b: np.ndarray, tol: float = 1e-7) -> bool:
         return np.allclose(np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64), atol=tol, rtol=0.0)
 
-    def _tool_mode_label(self, mode: Optional[str] = None) -> str:
-        mode = (mode or self.viewer_tool_mode or "normal").lower()
-        if mode == "gizmo":
-            return "Rotate"
-        if mode == "surface":
-            return "Place on Plate"
-        return "Normal"
-
     def _set_transform_values(self, rot_x: float, rot_y: float, rot_z: float, scale: float):
         self._setting_transform_widgets = True
         try:
@@ -2745,59 +2718,32 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         )
 
     def _refresh_transform_readout(self, plan: Optional[TransformPlan] = None):
-        if not self.base_file:
-            self.transform_info_label.setText("Open a 3MF or GLB to begin.")
-            self.transform_info_label.setStyleSheet("color: #a8a8a8;")
-            self._update_transform_ui_state()
-            self._refresh_status_summary()
-            return
-
-        values = self._get_transform_values()
-        if values is None:
-            self.transform_info_label.setText("Transform values invalid. Rotations must be numeric and Scale must be > 0.")
-            self.transform_info_label.setStyleSheet("color: #ffb347;")
-            self._update_transform_ui_state()
-            self._refresh_status_summary()
-            return
-
         plan = plan or self._last_transform_plan
-        if plan is None:
-            text = f"Plate {PLATE_WIDTH_MM:.0f} × {PLATE_DEPTH_MM:.0f} mm | placement ready for Save and Weave"
-            if self.large_model_mode:
-                text += f" | safety mode ({self.large_model_reason})"
-            self.transform_info_label.setText(text)
-            self.transform_info_label.setStyleSheet(f"color: {'#ffb347' if self.large_model_mode else '#9fd3a8'};")
-            self._update_transform_ui_state()
-            self._refresh_status_summary()
-            return
-
-        dims = plan.transformed_bounds.size
-        fits = dims[0] <= PLATE_WIDTH_MM + 1e-6 and dims[1] <= PLATE_DEPTH_MM + 1e-6
-        status = "fits plate" if fits else "warning: footprint exceeds plate"
-        text = f"Size {dims[0]:.1f} × {dims[1]:.1f} × {dims[2]:.1f} mm | {status}"
-        if self.viewer_tool_mode == "surface":
-            text += " | click a highlighted convex-hull face to place on plate"
-        elif self.viewer_tool_mode == "gizmo":
-            text += " | drag the colored rotation rings in the viewer"
-        if self.transform_dirty:
-            text += " | placement changed; included in Save and Weave"
-        if self.large_model_mode:
-            text += f" | safety mode ({self.large_model_reason})"
-        self.transform_info_label.setText(text)
-        self.transform_info_label.setStyleSheet(
-            f"color: {'#9fd3a8' if fits and not self.transform_dirty and not self.large_model_mode else '#ffb347'};"
-        )
+        notice = ""
+        if self.base_file:
+            if self._get_transform_values() is None:
+                notice = "Rotations have to be numbers, and the scale has to be more than 0."
+            elif self.large_model_mode:
+                notice = f"Safety mode: {self.large_model_reason}"
+            elif plan is not None and self._plate_problem(plan):
+                notice = f"The model is {self._plate_problem(plan)}."
+        self._set_placement_notice(notice)
         self._update_transform_ui_state()
         self._refresh_status_summary()
 
+    def _plate_problem(self, plan) -> str:
+        bounds, plate, slack = plan.transformed_bounds, (PLATE_WIDTH_MM, PLATE_DEPTH_MM), 1e-6
+        if any(bounds.size[axis] > plate[axis] + slack for axis in (0, 1)):
+            return "too large for the plate"
+        if any(bounds.min_corner[axis] < -slack or bounds.max_corner[axis] > plate[axis] + slack for axis in (0, 1)):
+            return "partly outside the plate"
+        return ""
+
     def _update_transform_ui_state(self):
         values = self._get_transform_values()
-        can_apply = bool(self.base_file) and not self.large_model_mode and values is not None and self.transform_dirty
         can_reset = bool(self.base_file) and (values is None or self.transform_dirty or not self.transform_is_default)
-        self.apply_transform_btn.setEnabled(can_apply)
-        self.reset_transform_btn.setEnabled(can_reset)
+        self.reset_transform_action.setEnabled(can_reset)
         place_enabled = bool(self.base_file) and not self.large_model_mode and values is not None
-        self.place_on_plate_btn.setEnabled(place_enabled)
         self.rotate_tool_btn.setEnabled(place_enabled)
         self.place_tool_btn.setEnabled(place_enabled)
         self.cancel_tool_btn.setEnabled(self.viewer_tool_mode != "normal")
@@ -3239,8 +3185,7 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         is_large_woven, woven_reason, _woven_info = _large_3mf_reason(woven)
         if is_large_woven:
             _log("WARN", f"[weave] large woven file entering auto-preview safe mode: {woven_reason}")
-            self.transform_info_label.setText(f"Woven model written; rebuilding preview in safety mode ({woven_reason}).")
-            self.transform_info_label.setStyleSheet("color: #ffb347;")
+            self._set_placement_notice(f"Woven model written; rebuilding preview in safety mode ({woven_reason}).")
             self._prepare_for_heavy_preview_build()
             self._pending_source_hex_by_name = {}
             stamped_woven = self._stamp_ids_only(woven)
@@ -3374,25 +3319,13 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
                 self._flash_actor_by_name(raw_name, oid)
 
     def _update_selected_part_summary(self, oid: Optional[str]):
-        if not oid or oid not in self.oid_to_name:
-            self.selected_name_label.setText("No part selected")
-            self.selected_hex_label.setText("Hex: —")
-            self.selected_token_label.setText("Pattern: —")
-            self.selected_swatch.setStyleSheet("background: transparent; border: 1px solid #626262; border-radius: 4px;")
+        """Outline the color of this part in the palette."""
+        token = self.assignments.get(oid, {}).get("token") if oid in self.oid_to_name else None
+        if token == self._current_token:
             return
-        raw_name = self.oid_to_name.get(oid, "")
-        info = self.assignments.get(oid, {})
-        display_name = getattr(self, "oid_to_display_name", {}).get(oid, _clean_part_display_name(raw_name))
-        self.selected_name_label.setText(display_name)
-        self.selected_hex_label.setText(f"Hex: {info.get('hex', '—')}")
-        self.selected_token_label.setText(f"Pattern: {info.get('token', '—')}")
-        hex_color = info.get("hex")
-        if hex_color:
-            self.selected_swatch.setStyleSheet(
-                f"background: {hex_color}; border: 1px solid #626262; border-radius: 4px;"
-            )
-        else:
-            self.selected_swatch.setStyleSheet("background: transparent; border: 1px solid #626262; border-radius: 4px;")
+        self._current_token = token
+        for swatch in self._palette_swatches:
+            swatch.set_current(swatch.entry["token"] == token)
 
     def _assign_selected(self, entry: Dict[str, str]):
         oid = self._current_selected_oid() or self._last_picked_oid
@@ -3419,12 +3352,35 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
             model_text = _clean_model_display_name(self.base_file or self.current_file)
         else:
             model_text = "No model loaded"
-        mode_text = self._tool_mode_label()
-        summary = f"{model_text}  |  Parts: {len(self.model_objects)}  |  Palette: {self.current_palette_name}  |  Mode: {mode_text}"
-        if self.large_model_mode:
-            summary += "  |  Safety mode"
-        self.toolbar_status_label.setText(summary)
         self.setWindowTitle(f"{APP_TITLE} — {model_text}" if model_text else APP_TITLE)
+        self._refresh_model_info()
+
+    def _filaments_in_use(self) -> Optional[set]:
+        """The letters of all filaments, or None as long as a part has no recipe."""
+        if not self.model_objects or any(oid not in self.assignments for oid, _name in self.model_objects):
+            return None
+        return set("".join(info["token"] for info in self.assignments.values()))
+
+    def _refresh_model_info(self):
+        """What will be printed, at the right of the status line."""
+        plan = self._last_transform_plan
+        parts, tip = [], ""
+        if self.base_file and plan is not None:
+            parts.append("{:.1f} × {:.1f} × {:.1f} mm".format(*plan.transformed_bounds.size))
+            problem = self._plate_problem(plan)
+            parts.append(f"<span style='color:{'#ffb347' if problem else '#9ad79a'}'>{problem or 'fits the plate'}</span>")
+        if self.base_file:
+            parts.append(f"{self._layer_height_in_use():g} mm layers")
+            letters = self._filaments_in_use()
+            if letters:
+                used = [token for token in TOKEN_ALPHABET if token in letters]
+                parts.append("filaments " + ", ".join(token.upper() for token in used))
+                tip = "Filaments: " + ", ".join(TOKEN_DISPLAY_NAMES[token] for token in used)
+        self.model_info_label.setText(" · ".join(parts))
+        self.model_info_label.setToolTip(tip)
+
+    def _layer_height_in_use(self) -> float:
+        return self.layer_height_spin.value()
 
     def closeEvent(self, event):
         _log("INFO", "Exiting. Cleaning up window previews...")

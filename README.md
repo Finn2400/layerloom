@@ -60,12 +60,12 @@ The Benchy example can take several minutes to weave; wait for **Export complete
 
 LayerLoom starts with the original build plate in **Arrange** mode. Turn on **Paint**
 when you want to edit a surface: choose a color and left-click or drag to paint.
-Right-drag rotates the model. Click **Back to build plate**, then **Keep paint**
+Right-drag rotates the model. Click **Arrange**, then **Keep paint**
 to keep your changes (or **Discard changes** to undo this painting session).
-**Weave** turns applied colors into printable filament layers. **Save paint…**
+**Weave** turns applied colors into printable filament layers. **Save**
 keeps an editable `.llpaint` project.
 
-For a smaller example, use the CMY cubes in the **Help** menu.
+For a smaller example, use the color cubes in the menu beside **Open**.
 [Full tutorial](docs/tutorial.md) · [Troubleshooting](docs/mac_first_open.md)
 
 ## Linux and source installation
@@ -259,7 +259,7 @@ tests/
 
 The regular test suite checks GUI imports, temporary-file isolation, subprocess
 encoding, and event-loop behavior. A separate integration test launches the real
-Qt/VTK window and exercises Load Example, rendering, part selection, palette
+Qt/VTK window and exercises the Benchy example, rendering, part selection, palette
 assignment, transforms, save/reopen, and weaving at 0.20 mm. It checks exported
 geometry and color metadata, canceled dialogs, and recovery from invalid input.
 Native file/message dialogs are supplied with test responses; the viewer and

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+Tidier window:
+
+- One top row: a switch between Arrange and Paint, Open with the examples beside it, Save, Undo and Redo, and Weave at the right. The layer settings appear there only for models that weave with them.
+- The tools over the model take a fraction of the room: only the number fields of the chosen tool are shown, Scale is a tool of its own, and Auto, Fit, Center, Drop and Reset are in the menu More. One menu holds all camera views.
+- The parts list shows colors instead of codes, and the palette outlines the color of the selected part. The box "Selected Part", which repeated the list, is gone.
+- The status line says what will be printed: size, whether it fits the plate, layer height and filaments.
+- Paint has its panel on the same side and the same background as Arrange. The settings of a tool are directly below it, and "Apply paint" appears only while something is selected.
+- Weave suggests the layer height that was last chosen for the model.
+
 Fixed:
 
 - Closes every layer when weaving by layers. Layers of parts with a hole came out with open edges, which slicers report as errors, and in rare cases a layer lost a piece of the part.
@@ -12,7 +21,7 @@ Fixed:
 - Picks only the part under the pointer. Escape and right-click undo a rotation in progress.
 - Shows parts in the 3D preview whatever characters their names contain.
 - Follows the display scale of Windows and Linux. At 150%, everything used to be a third too small, and the separate Paint window cut off its buttons.
-- Fits small screens: the main window can be 600 instead of 720 pixels high, its right column scrolls instead of being squeezed, and the camera buttons move down before they cover the tools.
+- Fits small screens: the main window can be 600 instead of 720 pixels high, and its right column scrolls instead of being squeezed.
 - Keeps clicks on the model after the window moves to a screen with another display scale.
 - Removes the temporary files of an experimental layer-contour weave that had to be stopped by force, as always on Windows.
 - Reads plain material colors of GLB files in `layerloom-headless`, and leaves out GLB triangles without an area instead of refusing the file.

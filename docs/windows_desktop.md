@@ -19,7 +19,7 @@ Later, find **LayerLoom** in the Start menu. The installed app works offline.
 To update an earlier preview, quit LayerLoom and run the new setup file; your
 saved models stay in place. Choose setup again even if its filename matches
 the previous download.
-Paint is optional; **Back to build plate** returns to Arrange and lets you keep
+Paint is optional; **Arrange** returns to the build plate and lets you keep
 or discard your changes.
 
 ## If Windows asks whether you trust it
