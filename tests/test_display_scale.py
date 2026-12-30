@@ -40,9 +40,7 @@ print(json.dumps({"ratio": app.devicePixelRatio(), "text": app.primaryScreen().l
     assert found == {"ratio": percent / 100, "text": 96}
 
 
-def test_every_button_is_readable_on_a_small_laptop():
-    pytest.importorskip("pyvistaqt")
-    found = run('''
+MAIN_WINDOW = '''
 import json
 import sys
 from PyQt5 import QtCore, QtGui, QtWidgets
@@ -76,6 +74,12 @@ app = start_qt([])
 if sys.platform == "win32":
     app.setFont(QtGui.QFont("Tahoma", 8))  # What Qt 5 uses there.
 app, window = _load_current_gui_module().create_main_window()
+'''
+
+
+def test_every_button_is_readable_on_a_small_laptop():
+    pytest.importorskip("pyvistaqt")
+    found = run(MAIN_WINDOW + '''
 room = window.screen().availableSize()
 found = {"opens on the screen": window.width() <= room.width() and window.height() <= room.height()}
 window.setMinimumSize(1, 1)
@@ -114,6 +118,34 @@ print(json.dumps(found))
     assert filtered[0] > 0 and filtered[1]
     assert found == {"opens on the screen": True, "rows apart": True, "no match": 0, "green added": True,
                      "cut off": [], "colors in view": True, "panels apart": True}
+
+
+def test_the_camera_buttons_stay_beside_the_tools_while_both_are_readable():
+    pytest.importorskip("pyvistaqt")
+    found = run(MAIN_WINDOW + '''
+tools, camera = window.viewer_top_overlay, window.camera_overlay
+window.show()
+found = {}
+for width in (*range(1900, 1180, -40), 1540):  # At last the size that the window opens with.
+    window.resize(width, 980)
+    for _ in range(3):
+        app.processEvents()
+    names = [button for button in tools.findChildren(QtWidgets.QToolButton) if button.isVisible()]
+    found[width] = {
+        "beside": camera.y() == tools.y(),
+        "readable": all(b.width() >= b.fontMetrics().horizontalAdvance(b.text()) + 8 for b in names)
+                    and tools.width() >= max(row.minimumSize().width() for row in
+                                             (tools.layout().itemAt(1), tools.layout().itemAt(2))),
+        "narrower": any(b.width() < b.sizeHint().width() for b in names),
+        "apart": not tools.geometry().intersects(camera.geometry())}
+print(json.dumps(found))
+''', percent=100)
+    assert all(step["readable"] and step["apart"] for step in found.values())
+    beside = [found[width]["beside"] for width in sorted(found, key=int, reverse=True)]
+    assert beside[0] and not beside[-1] and beside == sorted(beside, reverse=True)
+    assert any(step["beside"] and step["narrower"] for step in found.values())
+    if sys.platform in ("darwin", "win32"):  # Elsewhere the letters may be wider.
+        assert found["1540"]["beside"]
 
 
 def test_the_3d_view_follows_its_window_to_another_screen():

@@ -624,7 +624,7 @@ class PaintWindow(QtWidgets.QMainWindow):
         # Without a border, Qt would lighten the color like a raised button.
         self.color_button.setStyleSheet(
             f"background: {hx}; color: {_text_on(self.paint_rgba)}; padding: 5px;"
-            "border: 1px solid #777;")
+            "border: 1px solid #777; border-radius: 4px;")
 
     def choose_color(self):
         color = QtWidgets.QColorDialog.getColor(QtGui.QColor(_hex(self.paint_rgba)), self, "Paint color")

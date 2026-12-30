@@ -2426,6 +2426,17 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         self.viewer_top_overlay.adjustSize()
         self._position_viewer_overlays()
 
+    def _least_tools_width(self) -> int:
+        """How narrow the tools can get while every name and number in them stays readable."""
+        layout = self.viewer_top_overlay.layout()
+        rows = [layout.itemAt(index).minimumSize().width() for index in range(layout.count())]
+        buttons = [btn for btn in self.viewer_top_overlay.findChildren(QtWidgets.QToolButton) if not btn.isHidden()]
+        # In a narrow row, Qt cuts the widest buttons down to one width. It has to hold the longest name.
+        enough = 10 + max(btn.fontMetrics().horizontalAdvance(btn.text()) for btn in buttons)
+        rows[0] -= sum(max(0, btn.sizeHint().width() - enough) for btn in buttons)
+        margins = layout.contentsMargins()
+        return max(rows) + margins.left() + margins.right()
+
     def _position_viewer_overlays(self):
         if not hasattr(self, "camera_overlay"):
             return
@@ -2434,8 +2445,8 @@ class QtAssignColorsApp(QtWidgets.QMainWindow):
         self.viewer_top_overlay.adjustSize()
         self.camera_overlay.adjustSize()
         max_w = host_rect.width() - (margin * 3) - self.camera_overlay.width()
-        # The tools can give up a few pixels unnoticed. With less room, the camera buttons go to the lower right.
-        lower = max_w < self.viewer_top_overlay.minimumSizeHint().width() - 20
+        # The camera buttons stay beside the tools while both are readable. With less room, they go to the lower right.
+        lower = max_w < self._least_tools_width()
         max_w = max(340, host_rect.width() - margin * 2) if lower else max_w
         self.viewer_top_overlay.setMaximumWidth(max_w)
         width = min(max_w, self.viewer_top_overlay.sizeHint().width())
